@@ -52,4 +52,4 @@ def test_android_release_and_web_cache_versions_are_current() -> None:
     assert "android.permission.MODIFY_AUDIO_SETTINGS" in manifest
     assert "syncNativeConnectionState" in app
     assert 'notifyNative("onVoiceState", "recording"' in app
-    assert "jarvis-assistant-interface-v32" in worker
+    assert "jarvis-assistant-interface-v38" in worker

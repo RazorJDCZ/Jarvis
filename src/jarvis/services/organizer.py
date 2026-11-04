@@ -16,6 +16,7 @@ from jarvis.services.calendar_google import GoogleCalendar
 from jarvis.services.finance import FinanceTracker
 from jarvis.services.mail_providers import MailError
 from jarvis.services.organizer_store import OrganizerStore
+from jarvis.services.profile import LocalProfileStore
 
 TZ = ZoneInfo("America/Guayaquil")
 APPA_DESKTOP_SESSION = "appa:desktop"
@@ -196,7 +197,8 @@ class Organizer:
         self.config, self.mail, self.capabilities = config, mail, capabilities
         self.store = OrganizerStore(config.data_dir / "organizer.sqlite3")
         self.calendar = GoogleCalendar(config, mail, self.store)
-        self.finance = FinanceTracker(mail.store, self.store)
+        owner_name = LocalProfileStore(config.user_profile_path).load().preferred_name
+        self.finance = FinanceTracker(mail.store, self.store, owner_name)
         self.worker = None
         self.lock = asyncio.Lock()
         self.push = None

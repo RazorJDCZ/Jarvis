@@ -8,9 +8,10 @@ import io
 import re
 import statistics
 import unicodedata
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from email.utils import parseaddr
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from jarvis.services.mail_providers import MailError
@@ -51,6 +52,7 @@ _BANK_SENDERS = {
     "bancaenlinea@produbanco.com": "Produbanco",
     "banco@pichincha.com": "Banco Pichincha",
     "documentoselectronicos@pichincha.com": "Banco Pichincha",
+    "bancavirtual@bancoguayaquil.com": "Banco Guayaquil",
 }
 
 _MERCHANT_NAMES = (
@@ -153,6 +155,44 @@ def _money_field(body: str, label: str) -> int | None:
     return _cents(match.group(1)) if match else None
 
 
+def _pichincha_compact_amount(body: str) -> int | None:
+    """Read Pichincha's compact table after its HTML-to-text conversion."""
+
+    match = re.search(
+        r"\bMonto\s*:\s*Concepto\s*:?[\s$]*(?:USD\s*)?([0-9][0-9.,]*)",
+        body,
+        re.IGNORECASE,
+    )
+    return _cents(match.group(1)) if match else None
+
+
+def _pichincha_compact_description(body: str) -> str:
+    match = re.search(
+        r"\bMonto\s*:\s*Concepto\s*:?[\s$]*(?:USD\s*)?[0-9][0-9.,]*\s*"
+        r"(.*?)(?=\s*Cuenta de origen\b|$)",
+        body,
+        re.IGNORECASE,
+    )
+    return _compact(match.group(1))[:160] if match else ""
+
+
+def _bank_guayaquil_holder(body: str, role: str) -> str:
+    match = re.search(
+        rf"\bDatos del {re.escape(role)}\s+Titular Cuenta\s*:\s*"
+        r"(.*?)(?=\s+No\.\s+de Cuenta\s*:|$)",
+        body,
+        re.IGNORECASE,
+    )
+    return _compact(match.group(1))[:160] if match else ""
+
+
+def _same_person(candidate: str, owner_name: str) -> bool:
+    owner_tokens = set(re.findall(r"[a-z0-9]+", _normalized(owner_name)))
+    candidate_tokens = set(re.findall(r"[a-z0-9]+", _normalized(candidate)))
+    # A single preferred-name token is too weak for financial classification.
+    return len(owner_tokens) >= 2 and owner_tokens.issubset(candidate_tokens)
+
+
 def _field(body: str, label: str, endings: tuple[str, ...]) -> str:
     end = "|".join(re.escape(item) for item in endings)
     match = re.search(
@@ -176,22 +216,28 @@ def _received(value: object) -> datetime:
 def _occurred(body: str, fallback: datetime) -> datetime:
     numeric = re.search(
         r"\bFecha(?: y Hora(?: de Proceso)?| de Proceso)?\s*:\s*"
+        r"(?:\d{5,20}\s+)?"
         r"(\d{1,2})/(\d{1,2})/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?)?",
         body,
         re.IGNORECASE,
     )
     if numeric:
-        try:
-            return datetime(
-                int(numeric[3]),
-                int(numeric[2]),
-                int(numeric[1]),
-                int(numeric[4] or 12),
-                int(numeric[5] or 0),
-                tzinfo=TZ,
-            )
-        except ValueError:
-            return fallback
+        first, second, year = (int(numeric[index]) for index in (1, 2, 3))
+        hour, minute = int(numeric[4] or 12), int(numeric[5] or 0)
+        candidates = []
+        # Ecuadorian bank templates are inconsistent: most use DD/MM/YYYY, while
+        # some Produbanco notifications use MM/DD/YYYY. The received timestamp
+        # disambiguates dates where both interpretations are valid.
+        for day, month in ((first, second), (second, first)):
+            try:
+                candidate = datetime(year, month, day, hour, minute, tzinfo=TZ)
+            except ValueError:
+                continue
+            if candidate not in candidates:
+                candidates.append(candidate)
+        if candidates:
+            return min(candidates, key=lambda value: abs((value - fallback).total_seconds()))
+        return fallback
     named = re.search(
         r"\bFecha y Hora(?: de Proceso)?\s*:\s*(\d{1,2})/([A-Za-zÁÉÍÓÚáéíóúñÑ]+)/(\d{4})"
         r"(?:\s+(\d{1,2}):(\d{2}))?",
@@ -243,7 +289,9 @@ def _category(kind: str, merchant: str, description: str) -> str:
     return "otros"
 
 
-def _transaction(message: dict[str, object]) -> dict[str, object] | None:
+def _transaction(
+    message: dict[str, object], owner_name: str = ""
+) -> dict[str, object] | None:
     sender = _sender_address(message.get("sender"))
     bank = _BANK_SENDERS.get(sender)
     if not bank:
@@ -267,6 +315,13 @@ def _transaction(message: dict[str, object]) -> dict[str, object] | None:
             merchant = _field(body, "Establecimiento", ("Cuenta Débito", "Atentamente"))
             description = "Consumo con tarjeta de débito"
             confidence = 0.99
+        elif "transaccion: reverso consumo tarjeta de debito produbanco" in normalized:
+            amount = _money_field(body, "Valor")
+            kind = "refund"
+            direction = "income"
+            merchant = _field(body, "Establecimiento", ("Atentamente",))
+            description = "Reverso de consumo con tarjeta de débito"
+            confidence = 0.99
         elif "transaccion: transferencia acreditada produbanco" in normalized:
             amount = _money_field(body, "Monto")
             kind = "transfer"
@@ -288,15 +343,53 @@ def _transaction(message: dict[str, object]) -> dict[str, object] | None:
             merchant = "Intereses FlexiAhorro"
             description = "Acreditación de intereses"
             confidence = 0.99
-    elif sender == "banco@pichincha.com" and (
-        "transferencia pago realizado correctamente" in normalized
+    elif sender == "banco@pichincha.com":
+        if "transferencia pago realizado correctamente" in normalized:
+            amount = _money_field(body, "Monto")
+            kind = "transfer"
+            beneficiary = _field(
+                body, "Nombre del beneficiario", ("Identificación beneficiario",)
+            )
+            description = _field(body, "Descripción", ("Número de documento", "Si no has"))
+            merchant = description or beneficiary or "Transferencia enviada"
+            confidence = 0.97
+            needs_review = True
+        elif "cuenta acreditada" in normalized and "nombre del ordenante" in normalized:
+            amount = _money_field(body, "Monto")
+            kind = "transfer"
+            direction = "income"
+            merchant = _field(body, "Nombre del ordenante", ("Monto",))
+            description = "Transferencia recibida"
+            confidence = 0.97
+            needs_review = True
+        elif "transferencia exitosa" in normalized and "realizaste una transferencia" in normalized:
+            amount = _money_field(body, "Monto") or _pichincha_compact_amount(body)
+            kind = "transfer"
+            description = _pichincha_compact_description(body)
+            merchant = description or "Transferencia enviada"
+            confidence = 0.96
+            needs_review = True
+    elif sender == "bancavirtual@bancoguayaquil.com" and (
+        "valor transferido" in normalized
+        and "total debitado" in normalized
+        and "datos del beneficiario" in normalized
     ):
-        amount = _money_field(body, "Monto")
+        amount = _money_field(body, "Valor Transferido") or _money_field(
+            body, "Total Debitado"
+        )
         kind = "transfer"
-        beneficiary = _field(body, "Nombre del beneficiario", ("Identificación beneficiario",))
-        description = _field(body, "Descripción", ("Número de documento", "Si no has"))
-        merchant = description or beneficiary or "Transferencia enviada"
-        confidence = 0.97
+        orderer = _bank_guayaquil_holder(body, "Ordenante")
+        beneficiary = _bank_guayaquil_holder(body, "Beneficiario")
+        owner_is_orderer = _same_person(orderer, owner_name)
+        owner_is_beneficiary = _same_person(beneficiary, owner_name)
+        if owner_is_beneficiary and not owner_is_orderer:
+            direction = "income"
+            merchant = orderer or "Transferencia recibida"
+            description = "Transferencia recibida"
+        else:
+            merchant = beneficiary or "Transferencia interbancaria"
+            description = "Transferencia enviada"
+        confidence = 0.96
         needs_review = True
 
     if not amount or not kind:
@@ -328,6 +421,8 @@ def _transaction(message: dict[str, object]) -> dict[str, object] | None:
         "included": True,
         "subject": str(message.get("subject") or ""),
         "url": str(message.get("url") or ""),
+        "source": "email",
+        "manual": False,
     }
 
 
@@ -344,7 +439,11 @@ def _looks_unparsed(message: dict[str, object]) -> bool:
         "aporte mensual programado",
     )
     return not any(item in text for item in ignored) and (
-        "transaccion:" in text or "pago realizado correctamente" in text
+        "transaccion:" in text
+        or "pago realizado correctamente" in text
+        or "transferencia exitosa" in text
+        or "cuenta acreditada" in text
+        or "valor transferido" in text
     )
 
 
@@ -371,9 +470,10 @@ def _month_bounds(month: str | None) -> tuple[datetime, datetime, datetime]:
 
 
 class FinanceTracker:
-    def __init__(self, mail_store, organizer_store):
+    def __init__(self, mail_store, organizer_store, owner_name: str = ""):
         self.mail_store = mail_store
         self.store = organizer_store
+        self.owner_name = _compact(owner_name)[:120]
 
     def _transactions(self, since: datetime, until: datetime):
         rows = self.mail_store.archived_messages(
@@ -384,7 +484,7 @@ class FinanceTracker:
         transactions = []
         unparsed = []
         for row in rows:
-            transaction = _transaction(row)
+            transaction = _transaction(row, self.owner_name)
             if transaction is None:
                 if _looks_unparsed(row):
                     unparsed.append(_received(row.get("received")))
@@ -406,6 +506,50 @@ class FinanceTracker:
             else:
                 transaction["reviewed"] = False
             transactions.append(transaction)
+        for record in self.store.list("finance_manual"):
+            try:
+                occurred = datetime.fromisoformat(str(record.get("occurred_at") or ""))
+                if occurred.tzinfo is None:
+                    occurred = occurred.replace(tzinfo=TZ)
+                amount_cents = int(record.get("amount_cents", 0))
+            except (TypeError, ValueError):
+                continue
+            if not since <= occurred < until or amount_cents <= 0:
+                continue
+            category = str(record.get("category") or "otros")
+            direction = str(record.get("direction") or "expense")
+            if category not in CATEGORIES or direction not in {"expense", "income"}:
+                continue
+            transactions.append(
+                {
+                    "id": str(record.get("id") or ""),
+                    "version": str(record.get("version") or ""),
+                    "mail_id": "",
+                    "account": "",
+                    "bank": "Registro manual",
+                    "occurred_at": occurred.astimezone(TZ).isoformat(),
+                    "received_at": str(record.get("created_at") or occurred.isoformat()),
+                    "amount": _money(amount_cents),
+                    "amount_cents": amount_cents,
+                    "currency": "USD",
+                    "direction": direction,
+                    "kind": "manual",
+                    "merchant": str(record.get("merchant") or "Movimiento manual"),
+                    "merchant_raw": str(record.get("merchant") or "Movimiento manual"),
+                    "merchant_key": _merchant_key(record.get("merchant")),
+                    "description": str(record.get("note") or ""),
+                    "category": category,
+                    "category_label": CATEGORIES[category],
+                    "confidence": 1.0,
+                    "needs_review": False,
+                    "included": bool(record.get("included", True)),
+                    "reviewed": True,
+                    "subject": "Registro manual",
+                    "url": "",
+                    "source": "manual",
+                    "manual": True,
+                }
+            )
         return transactions, unparsed
 
     def _budgets(self) -> dict[str, dict[str, object]]:
@@ -730,7 +874,7 @@ class FinanceTracker:
                 {"id": identifier, "name": label} for identifier, label in CATEGORIES.items()
             ],
             "disclaimer": (
-                "Estimación basada únicamente en notificaciones bancarias reconocidas. "
+                "Estimación basada en notificaciones bancarias reconocidas y registros manuales. "
                 "Compárala con tus estados de cuenta."
             ),
         }
@@ -765,6 +909,80 @@ class FinanceTracker:
         }
         self.store.put("finance_profile", "default", value)
         return {"updated": True, **value}
+
+    @staticmethod
+    def _manual_values(
+        *,
+        direction: str,
+        amount: object,
+        occurred_on: date | str,
+        merchant: str,
+        category: str,
+        note: str = "",
+    ) -> dict[str, object]:
+        if direction not in {"expense", "income"}:
+            raise MailError("El movimiento debe ser un ingreso o un gasto")
+        if category not in CATEGORIES:
+            raise MailError("La categoría seleccionada no es válida")
+        amount_cents = _setting_cents(amount, field="El monto")
+        if amount_cents <= 0:
+            raise MailError("El monto debe ser mayor que cero")
+        try:
+            day = occurred_on if isinstance(occurred_on, date) else date.fromisoformat(occurred_on)
+        except ValueError:
+            raise MailError("La fecha del movimiento no es válida") from None
+        if day.year < 2000 or day > datetime.now(TZ).date() + timedelta(days=1):
+            raise MailError("La fecha del movimiento está fuera del rango permitido")
+        clean_merchant = _compact(merchant)[:100]
+        clean_note = _compact(note)[:500]
+        if not clean_merchant:
+            raise MailError("Escribe un concepto para el movimiento")
+        return {
+            "direction": direction,
+            "amount_cents": amount_cents,
+            "occurred_at": datetime(day.year, day.month, day.day, 12, tzinfo=TZ).isoformat(),
+            "merchant": clean_merchant,
+            "category": category,
+            "note": clean_note,
+        }
+
+    def create_manual(self, **values: object) -> dict[str, object]:
+        now = datetime.now(UTC).isoformat()
+        identifier = "manual:" + uuid4().hex
+        record = {
+            "id": identifier,
+            "version": uuid4().hex,
+            **self._manual_values(**values),
+            "included": True,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self.store.put("finance_manual", identifier, record)
+        return {"created": True, **record, "amount": _money(int(record["amount_cents"]))}
+
+    def update_manual(self, identifier: str, *, version: str, **values: object):
+        record = self.store.get("finance_manual", identifier)
+        if not record or not identifier.startswith("manual:"):
+            raise MailError("El movimiento manual ya no está disponible")
+        if record.get("version") != version:
+            raise MailError("El movimiento cambió; actualiza la vista antes de editar")
+        updated = {
+            **record,
+            **self._manual_values(**values),
+            "version": uuid4().hex,
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        self.store.put("finance_manual", identifier, updated)
+        return {"updated": True, **updated, "amount": _money(int(updated["amount_cents"]))}
+
+    def delete_manual(self, identifier: str, *, version: str):
+        record = self.store.get("finance_manual", identifier)
+        if not record or not identifier.startswith("manual:"):
+            raise MailError("El movimiento manual ya no está disponible")
+        if record.get("version") != version:
+            raise MailError("El movimiento cambió; actualiza la vista antes de eliminar")
+        self.store.delete("finance_manual", identifier)
+        return {"deleted": True, "id": identifier}
 
     def csv_export(self, month: str | None = None) -> tuple[str, bytes]:
         start, end, _previous = _month_bounds(month)
@@ -814,9 +1032,27 @@ class FinanceTracker:
     ):
         if category not in CATEGORIES:
             raise MailError("La categoría seleccionada no es válida")
+        manual = self.store.get("finance_manual", identifier)
+        if manual:
+            if manual.get("version") != version:
+                raise MailError("El movimiento cambió; actualiza la vista antes de editar")
+            corrected_merchant = _compact(merchant)[:100] if merchant is not None else ""
+            if merchant is not None and not corrected_merchant:
+                raise MailError("El concepto no puede quedar vacío")
+            manual.update(
+                {
+                    "category": category,
+                    "included": included,
+                    "merchant": corrected_merchant or manual.get("merchant", "Movimiento manual"),
+                    "version": uuid4().hex,
+                    "updated_at": datetime.now(UTC).isoformat(),
+                }
+            )
+            self.store.put("finance_manual", identifier, manual)
+            return {"updated": True, "id": identifier, "version": manual["version"]}
         rows = self.mail_store.archived_messages(limit=10_000)
         source = next((row for row in rows if row["id"] == identifier), None)
-        transaction = _transaction(source) if source else None
+        transaction = _transaction(source, self.owner_name) if source else None
         if not transaction:
             raise MailError("El movimiento ya no está disponible")
         if transaction["version"] != version:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -89,6 +90,34 @@ class FinanceProfileUpdate(BaseModel):
     savings_goal: str = Field(pattern=r"^\d{1,8}(?:[.,]\d{1,2})?$")
 
 
+class FinanceManualMutation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: str = Field(default="", max_length=64)
+    direction: Literal["expense", "income"]
+    amount: str = Field(pattern=r"^\d{1,8}(?:[.,]\d{1,2})?$")
+    occurred_on: date
+    merchant: str = Field(min_length=1, max_length=100)
+    category: Literal[
+        "alimentacion",
+        "transporte",
+        "compras",
+        "entretenimiento",
+        "salud",
+        "servicios",
+        "educacion",
+        "donaciones",
+        "transferencias",
+        "efectivo",
+        "otros",
+    ]
+    note: str = Field(default="", max_length=500)
+
+
+class FinanceManualDelete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: str = Field(min_length=1, max_length=64)
+
+
 class ReliabilitySettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     resource_mode: Literal["normal", "eco"]
@@ -147,6 +176,36 @@ def organizer_router(service, require_local, effective_session, web_dir):
             return service.finance.set_profile(**payload.model_dump())
         except MailError as exc:
             raise HTTPException(400, str(exc)) from None
+
+    @router.post("/api/organizer/finance/manual")
+    async def create_finance_manual(payload: FinanceManualMutation):
+        try:
+            values = payload.model_dump(exclude={"version"})
+            return await asyncio.to_thread(service.finance.create_manual, **values)
+        except MailError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @router.put("/api/organizer/finance/manual/{identifier}")
+    async def update_finance_manual(identifier: str, payload: FinanceManualMutation):
+        try:
+            return await asyncio.to_thread(
+                service.finance.update_manual,
+                identifier,
+                **payload.model_dump(),
+            )
+        except MailError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @router.post("/api/organizer/finance/manual/{identifier}/delete")
+    async def delete_finance_manual(identifier: str, payload: FinanceManualDelete):
+        try:
+            return await asyncio.to_thread(
+                service.finance.delete_manual,
+                identifier,
+                version=payload.version,
+            )
+        except MailError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     @router.get("/api/organizer/finance/export.csv")
     async def finance_export(month: str = ""):

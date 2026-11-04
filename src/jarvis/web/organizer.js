@@ -37,9 +37,43 @@ function selectSection() {
 window.addEventListener("hashchange", selectSection); selectSection();
 function input(form, label, name, value, type = "text") { const l = node("label", label, form); const e = node("input", "", l); e.name = name; e.type = type; e.value = value; e.required = true; return e; }
 function localTime(value) { if (!value) return ""; return new Date(new Date(value).getTime() - 5 * 3600000).toISOString().slice(0, 16); }
-const financeKind = { purchase: "Compra", transfer: "Transferencia", withdrawal: "Retiro", interest: "Ingreso" };
+const financeKind = { purchase: "Compra", transfer: "Transferencia", withdrawal: "Retiro", interest: "Ingreso", refund: "Reverso", manual: "Manual" };
 let financeData = null;
 function money(value) { const amount = Number(value); return Number.isFinite(amount) ? amount.toLocaleString("es-EC", { style: "currency", currency: "USD" }) : "$—"; }
+function dateInZone(value = new Date()) {
+  const parts = new Intl.DateTimeFormat("en", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: zone }).formatToParts(value);
+  const part = (name) => parts.find(item => item.type === name)?.value || "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+const financeManualPanel = $("#financeManualPanel");
+const financeManualForm = $("#financeManual");
+function resetFinanceManual() {
+  financeManualForm.reset();
+  financeManualForm.elements.identifier.value = "";
+  financeManualForm.elements.version.value = "";
+  financeManualForm.elements.occurred_on.value = dateInZone();
+  financeManualForm.elements.direction.value = "income";
+  financeManualForm.elements.category.value = "otros";
+  $("#financeManualTitle").textContent = "Agregar movimiento manual";
+  $("#financeManualSave").textContent = "Guardar movimiento";
+  $("#financeManualCancel").hidden = true;
+}
+function editFinanceManual(transaction) {
+  financeManualPanel.open = true;
+  financeManualForm.elements.identifier.value = transaction.id;
+  financeManualForm.elements.version.value = transaction.version;
+  financeManualForm.elements.direction.value = transaction.direction;
+  financeManualForm.elements.amount.value = transaction.amount;
+  financeManualForm.elements.occurred_on.value = transaction.occurred_at.slice(0, 10);
+  financeManualForm.elements.merchant.value = transaction.merchant;
+  financeManualForm.elements.category.value = transaction.category;
+  financeManualForm.elements.note.value = transaction.description || "";
+  $("#financeManualTitle").textContent = "Editar movimiento manual";
+  $("#financeManualSave").textContent = "Guardar cambios";
+  $("#financeManualCancel").hidden = false;
+  financeManualPanel.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+resetFinanceManual();
 async function selectedFinance() {
   const selectedMonth = $("#financeMonth").value;
   return api("finance/query", "POST", { month: selectedMonth || "" });
@@ -108,18 +142,26 @@ function renderFinance(data) {
     if (transaction.needs_review) item.dataset.review = "true";
     const top = node("div", "", item); top.className = "finance-transaction-main";
     const copy = node("div", "", top); copy.className = "finance-transaction-copy";
-    const title = node("a", transaction.merchant, copy); title.href = transaction.url || "/mail"; title.target = "_blank"; title.rel = "noopener";
+    const title = node(transaction.url ? "a" : "span", transaction.merchant, copy);
+    if (transaction.url) { title.href = transaction.url; title.target = "_blank"; title.rel = "noopener"; }
     const date = new Date(transaction.occurred_at).toLocaleDateString("es-EC", { day: "2-digit", month: "short", timeZone: zone });
     node("small", `${transaction.bank} · ${financeKind[transaction.kind] || transaction.kind} · ${date}`, copy);
+    if (transaction.description) node("small", transaction.description, copy).className = "finance-transaction-note";
     const amount = node("strong", `${transaction.direction === "income" ? "+" : ""}${money(transaction.amount)}`, top); amount.className = transaction.direction === "income" ? "finance-income" : "";
     const controls = node("div", "", item); controls.className = "finance-controls";
     const select = node("select", "", controls); select.setAttribute("aria-label", `Categoría de ${transaction.merchant}`);
     for (const option of data.category_options) { const element = node("option", option.name, select); element.value = option.id; element.selected = option.id === transaction.category; }
     const toggle = node("button", transaction.included ? "Excluir del total" : "Incluir en el total", controls); toggle.type = "button";
-    const rename = node("button", "Corregir comercio", controls); rename.type = "button";
     select.onchange = () => void saveFinance(transaction, select.value, transaction.included, select);
     toggle.onclick = () => void saveFinance(transaction, select.value, !transaction.included, toggle);
-    rename.onclick = () => { const value = prompt("Nombre correcto del comercio. Se recordará para movimientos equivalentes.", transaction.merchant); if (value?.trim() && value.trim() !== transaction.merchant) void saveFinance(transaction, select.value, transaction.included, rename, value.trim(), true); };
+    if (transaction.manual) {
+      const edit = node("button", "Editar", controls); edit.type = "button"; edit.onclick = () => editFinanceManual(transaction);
+      const remove = node("button", "Eliminar", controls); remove.type = "button"; remove.className = "finance-delete";
+      remove.onclick = () => { if (confirm(`¿Eliminar el movimiento manual “${transaction.merchant}”?`)) void run(remove, async () => { await api(`finance/manual/${encodeURIComponent(transaction.id)}/delete`, "POST", { version: transaction.version }); renderFinance(await selectedFinance()); resetFinanceManual(); message.textContent = "Movimiento manual eliminado."; }); };
+    } else {
+      const rename = node("button", "Corregir comercio", controls); rename.type = "button";
+      rename.onclick = () => { const value = prompt("Nombre correcto del comercio. Se recordará para movimientos equivalentes.", transaction.merchant); if (value?.trim() && value.trim() !== transaction.merchant) void saveFinance(transaction, select.value, transaction.included, rename, value.trim(), true); };
+    }
     if (transaction.needs_review) { const flag = node("span", "REVISAR", controls); flag.className = "finance-review"; }
   }
   if (!data.transactions.length) emptyState(transactions, "Todavía no hay movimientos", "Jarvis mostrará aquí pagos, transferencias y retiros reconocidos en tus correos.", "$");
@@ -243,6 +285,25 @@ async function flush() {
 $("#capture").onsubmit = (event) => { event.preventDefault(); const form = event.currentTarget; void run(form.querySelector("button"), async () => { const entry = { text: form.elements.text.value, request_id: captureKey, due_at: form.elements.due.value ? new Date(form.elements.due.value).toISOString() : null }; const pending = queue(); if (pending.length >= 100) throw new Error("Hay 100 capturas sin sincronizar; conecta Jarvis primero."); if (!pending.some(e => e.request_id === captureKey)) pending.push(entry); localStorage.setItem(queueKey, JSON.stringify(pending)); await flush(); const offline = queue().some(e => e.request_id === captureKey); message.textContent = offline ? "Guardado en este dispositivo; pendiente de sincronizar con Jarvis." : "Captura guardada."; form.reset(); captureKey = crypto.randomUUID(); if (!offline) await refresh(); }); };
 $("#refresh").onclick = (e) => run(e.currentTarget, async () => { await api("refresh", "POST"); draftsLoaded = false; await flush(); await refresh(); });
 $("#financeMonth").onchange = (e) => { void run(e.currentTarget, async () => renderFinance(await selectedFinance())); };
+$("#financeManualCancel").onclick = () => resetFinanceManual();
+$("#financeManual").onsubmit = (e) => { e.preventDefault(); const form = e.currentTarget; void run($("#financeManualSave"), async () => {
+  const identifier = form.elements.identifier.value;
+  const payload = {
+    version: form.elements.version.value,
+    direction: form.elements.direction.value,
+    amount: form.elements.amount.value.replace(",", "."),
+    occurred_on: form.elements.occurred_on.value,
+    merchant: form.elements.merchant.value.trim(),
+    category: form.elements.category.value,
+    note: form.elements.note.value.trim(),
+  };
+  await api(identifier ? `finance/manual/${encodeURIComponent(identifier)}` : "finance/manual", identifier ? "PUT" : "POST", payload);
+  $("#financeMonth").value = payload.occurred_on.slice(0, 7);
+  renderFinance(await selectedFinance());
+  resetFinanceManual();
+  financeManualPanel.open = false;
+  message.textContent = identifier ? "Movimiento manual actualizado." : "Movimiento manual guardado.";
+}); };
 $("#financeBudget").onsubmit = (e) => { e.preventDefault(); const form = e.currentTarget; void run(form.querySelector("button"), async () => { await api("finance/budget", "PUT", { category: form.elements.category.value, monthly_limit: form.elements.monthly_limit.value.replace(",", ".") }); renderFinance(await selectedFinance()); message.textContent = "Presupuesto actualizado."; }); };
 $("#financeProfile").onsubmit = (e) => { e.preventDefault(); const form = e.currentTarget; void run(form.querySelector("button"), async () => { await api("finance/profile", "PUT", { monthly_income: form.elements.monthly_income.value.replace(",", "."), savings_goal: form.elements.savings_goal.value.replace(",", ".") }); renderFinance(await selectedFinance()); message.textContent = "Meta financiera actualizada."; }); };
 $("#study").onsubmit = (e) => { e.preventDefault(); const f = e.currentTarget; void run(f.querySelector("button"), async () => { const payload = Object.fromEntries(new FormData(f)); for (const k of ["sessions", "minutes", "start_hour", "end_hour"]) payload[k] = Number(payload[k]); const result = await api("study", "POST", payload); message.textContent = `${result.slots.length} sesiones propuestas. Faltan ${result.missing}. ${result.warning}`; draftsLoaded = false; await refresh(); }); };

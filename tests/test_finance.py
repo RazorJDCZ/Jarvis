@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from jarvis.config import Settings
 from jarvis.main import create_app
+from jarvis.services.finance import FinanceTracker
 from jarvis.services.mail import MailService
 from jarvis.services.organizer import Organizer
 
@@ -42,7 +43,16 @@ def finance(tmp_path, monkeypatch):
     return organizer.finance, mail, account
 
 
-def add(mail, account, version, subject, body, *, sender="bancaenlinea@produbanco.com"):
+def add(
+    mail,
+    account,
+    version,
+    subject,
+    body,
+    *,
+    sender="bancaenlinea@produbanco.com",
+    received="2026-10-20T15:00:00+00:00",
+):
     mail.store.ingest(
         account,
         {
@@ -50,7 +60,7 @@ def add(mail, account, version, subject, body, *, sender="bancaenlinea@produbanc
             "version": version,
             "subject": subject,
             "sender": sender,
-            "received": "2026-10-20T15:00:00+00:00",
+            "received": received,
             "body": body,
             "url": "https://mail.google.com/mail/#all/" + version,
             "message_id": "<" + version + "@example.com>",
@@ -68,6 +78,7 @@ def add_purchase(mail, account, version, day, month, amount, merchant):
         "Transacción: Consumo Tarjeta de Débito Produbanco Detalle "
         f"Valor: USD {amount} Establecimiento: {merchant} "
         "Cuenta Débito: XXXXXX12345 Atentamente Produbanco",
+        received=f"2026-{month:02d}-{day:02d}T15:00:00+00:00",
     )
 
 
@@ -131,6 +142,160 @@ def test_finance_extracts_known_movements_and_ignores_promotions(finance):
     assert result["categories"][0]["name"] == "Transferencias"
     pichincha = next(item for item in result["transactions"] if item["bank"] == "Banco Pichincha")
     assert pichincha["merchant"] == "Comercio Dos"
+
+
+def test_finance_uses_received_date_to_disambiguate_produbanco_numeric_date(finance):
+    tracker, mail, account = finance
+    add(
+        mail,
+        account,
+        "november-transfer",
+        "Transferencia enviada por $40.00",
+        "Fecha y Hora: 11/01/2026 11:36:41 Transacción: Transferencia Acreditada "
+        "Produbanco Detalle Beneficiario: Persona Uno Banco Beneficiario: Produbanco "
+        "Cuenta Beneficiario: XXXXXX12345 Monto: $40.00 Descripción: Transferencia Local "
+        "Canal: App Móvil Referencia: 12345",
+        received="2026-11-01T16:36:50+00:00",
+    )
+
+    november = tracker.summary("2026-11")
+    assert november["transfers"] == "40.00"
+    assert november["transactions"][0]["occurred_at"].startswith("2026-11-01T11:36")
+    assert tracker.summary("2026-01")["transaction_count"] == 0
+
+
+def test_finance_extracts_pichincha_incoming_and_compact_outgoing_transfers(finance):
+    tracker, mail, account = finance
+    add(
+        mail,
+        account,
+        "incoming-pichincha",
+        "NOTIFICACION BANCO PICHINCHA",
+        "Transferencia recibida correctamente Detalle Cuenta acreditada: ******9999 "
+        "Fecha: 02/10/2026 Nombre del ordenante: Persona Remitente Monto: USD 12.50 "
+        "Concepto: Apoyo Número de documento: 12345",
+        sender="Banco Pichincha <banco@pichincha.com>",
+        received="2026-10-02T15:25:39+00:00",
+    )
+    add(
+        mail,
+        account,
+        "compact-pichincha",
+        "NOTIFICACION BANCO PICHINCHA",
+        "Transferencia exitosa! Realizaste una transferencia. Detalle de la transacción "
+        "Monto: Concepto 8.51 Abono Cuenta de origen Número de cuenta: ******1234 "
+        "Cuenta destino Nombre: Número de cuenta: Persona Destino Documento: 76546634 "
+        "Fecha: 76546634 14/10/2026",
+        sender="Banco Pichincha <banco@pichincha.com>",
+        received="2026-10-15T02:55:19+00:00",
+    )
+
+    result = tracker.summary("2026-10")
+    assert result["income"] == "12.50"
+    assert result["transfers"] == "8.51"
+    assert result["transaction_count"] == 1
+    incoming = next(item for item in result["transactions"] if item["direction"] == "income")
+    outgoing = next(item for item in result["transactions"] if item["direction"] == "expense")
+    assert incoming["merchant"] == "Persona Remitente"
+    assert outgoing["occurred_at"].startswith("2026-10-14")
+
+
+def test_finance_classifies_banco_guayaquil_transfer_by_account_holder(finance):
+    tracker, mail, account = finance
+    add(
+        mail,
+        account,
+        "guayaquil-transfer",
+        "Transferencias Interbancarias",
+        "Datos del Ordenante Titular Cuenta: Persona Uno No. de Cuenta: 000XXX1111 "
+        "Datos del Beneficiario Titular Cuenta: Persona Dos No. de Cuenta: 222XXX3333 "
+        "Banco de la Cuenta: BANCO PRODUBANCO "
+        "Valor Transferido: 6.00 Total Debitado: 6.36 Concepto: Pago Transacción exitosa",
+        sender="Banco Guayaquil <bancavirtual@bancoguayaquil.com>",
+        received="2026-10-02T15:10:39+00:00",
+    )
+
+    ambiguous = tracker.summary("2026-10")
+    assert ambiguous["transfers"] == "6.00"
+    assert ambiguous["transactions"][0]["direction"] == "expense"
+
+    incoming_tracker = FinanceTracker(mail.store, tracker.store, "Persona Dos")
+    incoming = incoming_tracker.summary("2026-10")
+    assert incoming["transfers"] == "0.00"
+    assert incoming["income"] == "6.00"
+    assert incoming["transactions"][0]["merchant"] == "Persona Uno"
+
+    outgoing_tracker = FinanceTracker(mail.store, tracker.store, "Persona Uno")
+    outgoing = outgoing_tracker.summary("2026-10")
+    assert outgoing["transfers"] == "6.00"
+    assert outgoing["income"] == "0.00"
+    assert outgoing["transactions"][0]["merchant"] == "Persona Dos"
+
+
+def test_finance_extracts_produbanco_purchase_refund_as_income(finance):
+    tracker, mail, account = finance
+    add(
+        mail,
+        account,
+        "produbanco-refund",
+        "Notificación Reverso Consumo Tarjeta de Débito Produbanco",
+        "Fecha y Hora: 10/31/2026 20:16:47 Transacción: Reverso Consumo Tarjeta de "
+        "Débito Produbanco Te informamos que se registró el reverso Detalle "
+        "Valor: USD 7.25 Establecimiento: TIENDA UNO",
+        received="2026-11-01T01:16:56+00:00",
+    )
+
+    result = tracker.summary("2026-10")
+    assert result["income"] == "7.25"
+    assert result["unparsed_count"] == 0
+    assert result["transactions"][0]["kind"] == "refund"
+    assert result["transactions"][0]["occurred_at"].startswith("2026-10-31")
+
+
+def test_finance_manual_income_expense_update_and_delete(finance):
+    tracker, _mail, _account = finance
+    income = tracker.create_manual(
+        direction="income",
+        amount="120.75",
+        occurred_on="2026-10-31",
+        merchant="Reembolso entradas",
+        category="entretenimiento",
+        note="Aportes del grupo",
+    )
+    expense = tracker.create_manual(
+        direction="expense",
+        amount="5",
+        occurred_on="2026-10-30",
+        merchant="Agua",
+        category="alimentacion",
+    )
+
+    summary = tracker.summary("2026-10")
+    assert summary["income"] == "120.75"
+    assert summary["total_spent"] == "5.00"
+    manual = {item["id"]: item for item in summary["transactions"]}
+    assert manual[income["id"]]["source"] == "manual"
+    assert manual[income["id"]]["description"] == "Aportes del grupo"
+
+    updated = tracker.update_manual(
+        income["id"],
+        version=income["version"],
+        direction="income",
+        amount="121.00",
+        occurred_on="2026-10-31",
+        merchant="Reembolso fútbol",
+        category="entretenimiento",
+        note="Aportes corregidos",
+    )
+    tracker.update(
+        expense["id"],
+        version=expense["version"],
+        category="otros",
+        included=False,
+    )
+    assert tracker.summary("2026-10")["income"] == "121.00"
+    tracker.delete_manual(income["id"], version=updated["version"])
+    assert tracker.summary("2026-10")["income"] == "0.00"
 
 
 def test_finance_archive_preserves_each_message_in_the_same_gmail_thread(finance):
@@ -335,3 +500,20 @@ def test_finance_20_api_configuration_query_and_export(tmp_path, monkeypatch):
             json={"monthly_income": "50", "savings_goal": "100"},
         )
         assert invalid.status_code == 400
+        created = client.post(
+            "/api/organizer/finance/manual",
+            json={
+                "direction": "income",
+                "amount": "120.75",
+                "occurred_on": "2026-10-31",
+                "merchant": "Reembolso entradas",
+                "category": "entretenimiento",
+                "note": "Aportes del grupo",
+            },
+        )
+        assert created.status_code == 200
+        record = created.json()
+        assert client.post(
+            f"/api/organizer/finance/manual/{record['id']}/delete",
+            json={"version": record["version"]},
+        ).status_code == 200

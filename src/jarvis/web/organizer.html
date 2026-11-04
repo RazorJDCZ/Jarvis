@@ -8,8 +8,8 @@
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="manifest" href="/manifest.webmanifest?v=agent-v9">
   <link rel="stylesheet" href="/static/styles.css?v=agent-v15">
-  <link rel="stylesheet" href="/static/organizer.css?v=5">
-  <script src="/static/organizer.js?v=5" defer></script>
+  <link rel="stylesheet" href="/static/organizer.css?v=9">
+  <script src="/static/organizer.js?v=9" defer></script>
 </head>
 <body class="organizer-view">
   <div class="ambient-grid" aria-hidden="true"></div><div class="atmosphere" aria-hidden="true"></div>
@@ -42,7 +42,7 @@
       <a href="#agenda"><span>EN AGENDA</span><strong id="eventCount">—</strong><small>Próximos compromisos <i>↗</i></small></a>
       <a href="#pendingPanel"><span>TAREAS</span><strong id="taskCount">—</strong><small>Lo que queda por hacer <i>↗</i></small></a>
       <a href="#pendingPanel"><span>CORREOS</span><strong id="mailCount">—</strong><small>Pendientes de revisar <i>↗</i></small></a>
-      <a href="#finances"><span>GASTADO ESTE MES</span><strong id="spentTotal">—</strong><small id="spentCaption">Desde correos bancarios <i>↗</i></small></a>
+      <a href="#finances"><span>GASTADO ESTE MES</span><strong id="spentTotal">—</strong><small id="spentCaption">Correos + registros manuales <i>↗</i></small></a>
       <a href="#ideas"><span>IDEAS GUARDADAS</span><strong id="captureCount">—</strong><small>Para retomarlas después <i>↗</i></small></a>
     </div>
     <div class="day-grid" id="overview">
@@ -70,12 +70,27 @@
         <div class="day-panel-body" id="pending"><p class="day-empty">Consultando pendientes…</p></div>
       </section>
       <section class="day-panel day-finance" id="finances">
-        <div class="day-panel-heading"><div><span class="day-index">05</span><h2>Finanzas del mes</h2></div><span class="day-caption">PRODUBANCO + BANCO PICHINCHA</span></div>
+        <div class="day-panel-heading"><div><span class="day-index">05</span><h2>Finanzas del mes</h2></div><span class="day-caption">CORREO + REGISTROS MANUALES</span></div>
         <div class="day-panel-body">
           <div class="finance-toolbar">
             <div><p class="day-kicker">LECTURA PRIVADA DE NOTIFICACIONES</p><p id="financeStatus" class="day-help">Analizando movimientos reconocidos…</p></div>
             <div class="finance-toolbar-actions"><label>Mes<input id="financeMonth" type="month" aria-label="Mes del resumen financiero"></label><a id="financeExport" class="finance-export" href="/api/organizer/finance/export.csv">Exportar CSV</a></div>
           </div>
+          <details class="finance-manual-panel" id="financeManualPanel">
+            <summary><span class="finance-manual-icon" aria-hidden="true">±</span><span><strong id="financeManualTitle">Agregar movimiento manual</strong><small>Registra ingresos, reembolsos o gastos que no llegaron por correo.</small></span><i aria-hidden="true">+</i></summary>
+            <form id="financeManual" class="finance-manual-form">
+              <input type="hidden" name="identifier"><input type="hidden" name="version">
+              <div class="finance-manual-grid">
+                <label>Tipo<select name="direction" required><option value="income">Ingreso</option><option value="expense">Gasto</option></select></label>
+                <label>Monto USD<input name="amount" inputmode="decimal" pattern="\d{1,8}([.,]\d{1,2})?" placeholder="0.00" required></label>
+                <label>Fecha<input name="occurred_on" type="date" required></label>
+                <label class="finance-manual-concept">Concepto<input name="merchant" maxlength="100" placeholder="Ej. Reembolso entradas" required></label>
+                <label>Categoría<select name="category"><option value="alimentacion">Alimentación</option><option value="transporte">Transporte</option><option value="compras">Compras</option><option value="entretenimiento">Entretenimiento</option><option value="salud">Salud</option><option value="servicios">Servicios</option><option value="educacion">Educación</option><option value="donaciones">Donaciones</option><option value="transferencias">Transferencias</option><option value="efectivo">Efectivo</option><option value="otros" selected>Otros</option></select></label>
+                <label class="finance-manual-note">Nota opcional<textarea name="note" maxlength="500" placeholder="Contexto para reconocer el movimiento después"></textarea></label>
+              </div>
+              <div class="finance-manual-actions"><button class="day-primary" id="financeManualSave">Guardar movimiento</button><button type="button" id="financeManualCancel" hidden>Cancelar edición</button><p>Se guarda solo en Jarvis y se sincroniza con Appa y tu celular.</p></div>
+            </form>
+          </details>
           <div class="finance-summary" aria-label="Resumen financiero">
             <article><span>TOTAL GASTADO</span><strong id="financeTotal">$—</strong><small id="financeComparison">Sin comparación disponible</small></article>
             <article><span>PROYECCIÓN DEL MES</span><strong id="financeProjection">$—</strong><small id="financeProjectionCaption">Calculando ritmo de gasto</small></article>
@@ -84,7 +99,7 @@
             <article><span>COMPRAS</span><strong id="financePurchases">$—</strong><small>Consumos con tarjeta</small></article>
             <article><span>TRANSFERENCIAS</span><strong id="financeTransfers">$—</strong><small>Incluidas hasta que las revises</small></article>
             <article><span>EFECTIVO</span><strong id="financeCash">$—</strong><small>Retiros detectados</small></article>
-            <article><span>INGRESOS DETECTADOS</span><strong id="financeIncome">$—</strong><small>Créditos reconocidos en notificaciones</small></article>
+            <article><span>INGRESOS</span><strong id="financeIncome">$—</strong><small>Detectados y agregados manualmente</small></article>
           </div>
           <div class="finance-layout">
             <section aria-labelledby="financeCategoriesTitle"><div class="finance-subheading"><h3 id="financeCategoriesTitle">Por categoría</h3><span id="financeReviewCount"></span></div><div id="financeCategories" class="finance-categories"></div></section>
