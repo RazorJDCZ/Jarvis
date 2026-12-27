@@ -361,7 +361,7 @@ async def test_status_reports_codex_vision(tmp_path: Path) -> None:
     assert result.success is True
     assert result.details["local"] is False
     assert result.details["vision"] is True
-    assert result.details["model"] == "gpt-5.6-luna"
+    assert result.details["model"] == "gpt-6-luna"
 
 
 @pytest.mark.asyncio
@@ -409,7 +409,7 @@ async def test_visual_request_uses_luna_and_deletes_temporary_image(
     result = await controller.describe("1")
 
     assert result.success is True
-    assert requests[0]["model"] == "gpt-5.6-luna"
+    assert requests[0]["model"] == "gpt-6-luna"
     assert requests[0]["effort"] == "high"
     assert image_existed_during_call is True
     assert not Path(requests[0]["local_image_paths"][0]).exists()

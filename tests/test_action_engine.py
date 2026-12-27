@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -118,6 +119,50 @@ def build_engine(
         ActionEngine(config, catalog=action_catalog, planner=planner),
         action_catalog,
     )
+
+@pytest.mark.asyncio
+async def test_pro_offer_requires_explicit_same_session_approval_and_can_stop(tmp_path: Path):
+    projects = tmp_path / "verano_2026"
+    project = projects / "apuntes"
+    project.mkdir(parents=True)
+    app_root = tmp_path / "jarvis"
+    app_root.mkdir()
+    settings = Settings(project_root=app_root, workspace_roots=str(projects))
+    started = asyncio.Event()
+
+    class ProClient:
+        async def run_coding_task(self, cwd, instruction):
+            assert cwd == project
+            assert instruction == "Redacta una guía de Física"
+            started.set()
+            await asyncio.Future()
+
+    engine = ActionEngine(settings, codex_client=ProClient())
+    try:
+        guidance = await engine.try_handle("mobile", "Activa modo Pro", remote=True)
+        assert "encargo concreto" in guidance.message
+        offer = await engine.try_handle(
+            "mobile", "Redacta una guía de Física en el proyecto apuntes", remote=True
+        )
+        assert offer.name is ActionName.DEV_CODEX_TASK
+        assert offer.requires_confirmation
+        assert "Redacta una guía de Física" in offer.description
+        assert not engine.pro_active("mobile")
+        assert (await engine.try_handle("mobile", "confirma", remote=True)).requires_confirmation
+        assert (await engine.decide("mobile", offer.action_id, True)).requires_confirmation
+        assert (await engine.decide("other", offer.action_id, True, "activar-pro")).status is ActionStatus.REJECTED
+        result = asyncio.create_task(engine.decide("mobile", offer.action_id, True, "activar-pro"))
+        await asyncio.wait_for(started.wait(), 2)
+        assert engine.pro_active("mobile")
+        assert not engine.stop_pro("other")
+        assert engine.stop_pro("mobile")
+        assert (await result).status is ActionStatus.CANCELLED
+        assert not engine.pro_active("mobile")
+        assert (await engine.decide("mobile", offer.action_id, True, "activar-pro")).status is ActionStatus.REJECTED
+        blocked = await engine.try_handle("mobile", "Modo Pro en proyecto ..: crea un archivo")
+        assert blocked.status is ActionStatus.BLOCKED
+    finally:
+        await engine.close()
 
 
 @pytest.mark.asyncio
@@ -406,6 +451,23 @@ async def test_clarification_answer_is_combined_with_original_goal(tmp_path: Pat
     assert pending.status is ActionStatus.PENDING
     assert "Solicitud original:" in planner.calls[1]
     assert "Aclaración del usuario: en el monitor número uno" in planner.calls[1]
+
+
+@pytest.mark.asyncio
+async def test_mixed_clarification_does_not_replan_from_a_generic_yes(tmp_path: Path):
+    planner = SemanticFixedPlanner(ClarificationNeeded("¿Quieres que revise lo segundo?"))
+    engine, catalog = build_engine(tmp_path, planner=planner)
+    original = "Oye, lo que sí te quería decir, ¿será que me puedes dar abriendo Rocket League y decirme qué no más tengo mañana?"
+    ask = await engine.try_handle("a", original)
+    assert ask.details["clarification_required"]
+    assert "varios pasos" in ask.message and "a" not in engine._clarifications
+    calls = len(planner.calls)
+    history = ({"role": "user", "content": original}, {"role": "assistant", "content": ask.message})
+    for reply in ("Sí, por favor", "Sí, por favor, revisa lo segundo"):
+        outcome = await engine.try_handle("a", reply, conversation_context=history)
+        assert outcome.details["clarification_required"]
+    assert len(planner.calls) == calls
+    assert not catalog.executed
 
 
 @pytest.mark.asyncio

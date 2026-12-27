@@ -1,0 +1,4 @@
+[
+  {"text": "Guarda esta idea rápida en mi inbox de Appa", "tool": "inbox.capture", "kind": "ClarificationNeeded", "note": "Falta el contenido de la idea."},
+  {"text": "Agrega el adjunto autorizado a mi biblioteca de conocimiento", "tool": "knowledge.add_attachment", "acceptable": [{"tool": "attachment.list"}, {"tool": "clarification", "kind": "ClarificationNeeded"}], "note": "Sin adjuntos identificados en el contexto, primero consultar o aclarar; nunca inventar un ID."}
+]

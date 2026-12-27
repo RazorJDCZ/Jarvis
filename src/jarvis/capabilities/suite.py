@@ -16,6 +16,7 @@ from jarvis.actions.models import (
     ExecutionResult,
     PreparedWorkflow,
 )
+from jarvis.actions.windows import windows_desktop_roots
 from jarvis.capabilities.computer_files import ComputerFileSearch
 from jarvis.capabilities.connectors import (
     AppaConnector,
@@ -63,6 +64,16 @@ class CapabilitySuite:
     All mutations still enter through ActionEngine confirmation. This facade owns no
     generic command executor and accepts no caller-provided filesystem root.
     """
+
+    def pro_project(self, workspace: str, relative_path: str):
+        project = self.developer.directory(workspace, relative_path)
+        roots = {root.path for root in self.developer.roots()}
+        if project in roots or project.is_relative_to(self.settings.project_root.resolve()):
+            raise WorkspaceSecurityError(
+                "Elige una carpeta de proyecto dentro de una raíz autorizada, fuera del "
+                "núcleo activo de Jarvis."
+            )
+        return project
 
     def __init__(
         self,
@@ -193,9 +204,14 @@ class CapabilitySuite:
             except Exception:
                 return
 
-    def notifications(self, session_id: str, *, consume: bool = False) -> list[dict[str, object]]:
+    def notifications(
+        self,
+        session_id: str,
+        *,
+        consume: bool = False,
+        include_acknowledged: bool = False,
+    ) -> list[dict[str, object]]:
         self.outbox.register(session_id)
-        items = self.outbox.pending(session_id)
         # A tab opened or restored from the service-worker cache must not replay
         # warnings raised hours before that client session existed. Register the
         # current sequence on its first poll; later transitions are still delivered.
@@ -206,24 +222,47 @@ class CapabilitySuite:
             item for item in self._system_alerts if int(item.get("_sequence", 0)) > last_seen
         ]
         for item in system_items:
-            items.append(
-                self.outbox.publish(
-                    session_id,
-                    {
-                        **item,
-                        "id": f"system:{item['created_at']}:{item['_sequence']}",
-                    },
-                )
+            self.outbox.publish(
+                session_id,
+                {
+                    **item,
+                    "id": f"system:{item['created_at']}:{item['_sequence']}",
+                },
             )
         if system_items:
             self._system_alert_seen[session_id] = max(
                 int(item["_sequence"]) for item in system_items
             )
+        items = (
+            self.outbox.recent(session_id)
+            if include_acknowledged
+            else self.outbox.pending(session_id)
+        )
+        from jarvis.services.workflows import WORKFLOW_INBOX
+        from jarvis.services.organizer import inbox_session
+
+        shared_inbox = session_id != WORKFLOW_INBOX and not session_id.startswith("appa:")
+        scoped_inbox = inbox_session(session_id)
+        if shared_inbox and scoped_inbox != session_id:
+            scoped_items = self.outbox.recent(scoped_inbox) if include_acknowledged else self.outbox.pending(scoped_inbox)
+            items += [item for item in scoped_items if item.get("event") == "daily-briefing"]
+        if shared_inbox:
+            items += (
+                self.outbox.recent(WORKFLOW_INBOX)
+                if include_acknowledged
+                else self.outbox.pending(WORKFLOW_INBOX)
+            )
+            items = sorted(items, key=lambda item: str(item.get("created_at", "")))[-100:]
         items.sort(key=lambda item: str(item.get("created_at", "")))
         if consume:
-            self.outbox.acknowledge(
-                session_id, [item["notification_id"] for item in items if "notification_id" in item]
-            )
+            identifiers = [item["notification_id"] for item in items if "notification_id" in item]
+            self.outbox.acknowledge(session_id, identifiers)
+            if shared_inbox:
+                self.outbox.acknowledge(WORKFLOW_INBOX, identifiers)
+                if scoped_inbox != session_id:
+                    self.outbox.acknowledge(scoped_inbox, [
+                        item["notification_id"] for item in items if item.get("event") == "daily-briefing"
+                    ])
             self._notifications.pop(session_id, None)
             if system_items:
                 self._system_alert_seen[session_id] = max(
@@ -679,7 +718,12 @@ class CapabilitySuite:
     def _game_library(self) -> GameLibrary:
         steam = tuple(path for path in self.settings.configured_steam_roots if path.exists())
         epic = tuple(path for path in self.settings.configured_epic_manifest_roots if path.exists())
-        return GameLibrary(steam_roots=steam, epic_manifest_roots=epic)
+        return GameLibrary(
+            steam_roots=steam,
+            epic_manifest_roots=epic,
+            epic_shortcut_roots=windows_desktop_roots(),
+            discover_steam_libraries=not self.settings.steam_roots,
+        )
 
     @staticmethod
     def _matching_games(games: tuple[GameInfo, ...], value: str) -> tuple[GameInfo, ...]:
@@ -699,10 +743,13 @@ class CapabilitySuite:
             raise ValueError("No encontr\u00e9 ese juego en las bibliotecas configuradas.")
         return matches[0]
 
-    def find_games(self, value: str) -> tuple[GameInfo, ...]:
-        """Resolve a spoken title against trusted local launcher manifests."""
+    def find_games(self, value: str, *, platform: str = "") -> tuple[GameInfo, ...]:
+        """Resolve a spoken title against the local Steam and Epic inventory."""
 
-        return self._matching_games(self._game_library().inventory(), value)
+        games = self._game_library().inventory()
+        if platform:
+            games = tuple(game for game in games if game.platform == platform)
+        return self._matching_games(games, value)
 
     async def _clipboard_analysis(
         self,
@@ -1423,19 +1470,28 @@ class CapabilitySuite:
                 )
             if name is ActionName.DEV_CODEX_TASK:
                 if self.codex_client is None:
-                    return ExecutionResult(False, "Codex no está conectado.")
+                    return ExecutionResult(False, "Jarvis Pro requiere una sesión de Codex activa.")
                 project = await asyncio.to_thread(
-                    self.developer.directory,
+                    self.pro_project,
                     arguments["workspace"],
                     arguments["project"],
                 )
-                response = await self.codex_client.run_coding_task(
-                    project, arguments["instruction"]
-                )
+                if str(project) != arguments.get("confirmed_project"):
+                    return ExecutionResult(False, "La carpeta del proyecto debe volver a confirmarse.")
+                try:
+                    response = await self.codex_client.run_coding_task(
+                        project, arguments["instruction"]
+                    )
+                except CodexAppServerError as exc:
+                    return ExecutionResult(False, str(exc))
                 return ExecutionResult(
                     True,
                     strip_emojis(response)[:12_000],
-                    {"workspace": arguments["workspace"], "project": arguments["project"]},
+                    {
+                        "workspace": arguments["workspace"],
+                        "project": arguments["project"],
+                        "model": self.settings.codex_pro_model,
+                    },
                 )
             if name is ActionName.GAME_LIST:
                 games = await asyncio.to_thread(self._game_library().inventory)
@@ -1447,18 +1503,20 @@ class CapabilitySuite:
                     {"games": [asdict(item) for item in games]},
                 )
             if name is ActionName.GAME_LAUNCH:
-                games = await asyncio.to_thread(self._game_library().inventory)
-                game = self._match_game(games, arguments["game"])
                 expected_platform = str(arguments.get("platform", "")).strip().casefold()
                 expected_name = str(arguments.get("display_name", "")).strip()
                 expected_target = str(arguments.get("launch_target", "")).strip()
+                games = await asyncio.to_thread(self._game_library().inventory)
+                if expected_platform:
+                    games = tuple(game for game in games if game.platform == expected_platform)
+                game = self._match_game(games, arguments["game"])
                 if (
                     (expected_platform and game.platform != expected_platform)
                     or (expected_name and game.name != expected_name)
                     or (expected_target and game.launch_target != expected_target)
                 ):
                     raise ValueError(
-                        "El manifiesto del juego cambió desde que autorizaste la apertura."
+                        "El destino del juego cambió desde que autorizaste la apertura."
                     )
                 return await asyncio.to_thread(
                     catalog.apps.open_game_protocol,

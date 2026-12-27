@@ -16,9 +16,13 @@ por `stdio`; no se abre otro puerto ni se almacenan credenciales dentro del proy
    propuestas por Codex suben al menos a confirmación media.
 6. El controlador local ejecuta la acción permitida, verifica el resultado y guarda una observación
    con caducidad. Codex solo puede razonar sobre ella en una ronda posterior.
-7. Como excepción explícita para programación, `dev.codex_task` abre otro hilo efímero después de
-   una confirmación de riesgo alto. Ese turno puede usar herramientas solamente dentro del proyecto
-   seleccionado y no tiene red.
+7. Para un encargo que crea o cambia archivos de un proyecto, Jarvis propone Pro. El botón
+   «Modo Pro» también permite seleccionar Terra, configurar la carpeta por separado y dictar
+   o escribir la tarea en el chat. El chat muestra la carpeta y el encargo, y
+   «Activar Pro y ejecutar» autoriza un solo turno de Terra. El modo Base sigue atendiendo las
+   demás solicitudes. El cliente cambia a morado al seleccionar Pro o ejecutar un encargo
+   propuesto por Base. La selección manual dura hasta volver a pulsar el botón. Puedes detener
+   un encargo activo, que puede haber dejado cambios parciales.
 
 La arquitectura conserva la separación recomendada en las guías de referencia: contexto,
 conexiones, habilidades y autonomía son capas diferentes. En este proyecto, memoria/perfil forman
@@ -62,8 +66,10 @@ Ollama continúa siendo opcional únicamente para generar embeddings semánticos
 ```dotenv
 JARVIS_BRAIN_MODE=codex
 JARVIS_CODEX_COMMAND=codex
-JARVIS_CODEX_MODEL=gpt-5.6-luna
-JARVIS_CODEX_DEEP_MODEL=gpt-5.6-luna
+JARVIS_CODEX_MODEL=gpt-6-luna
+JARVIS_CODEX_DEEP_MODEL=gpt-6-luna
+JARVIS_CODEX_PRO_MODEL=gpt-6.1-terra
+JARVIS_CODEX_PRO_EFFORT=high
 JARVIS_CODEX_EFFORT=high
 JARVIS_CODEX_DEEP_EFFORT=high
 JARVIS_CODEX_ACTION_EFFORT=high
@@ -74,8 +80,7 @@ JARVIS_CODEX_STARTUP_TIMEOUT=20
 JARVIS_CODEX_MAX_PARALLEL=3
 ```
 
-`auto` intenta Codex y mantiene un núcleo conversacional limitado si la sesión falla. `codex` es el
-modo normal configurado en este equipo. `fallback` no contacta ningún modelo. El modo conversacional
+`auto` intenta Codex y mantiene un núcleo conversacional limitado si la sesión falla. `codex` es el modo normal de la plantilla de instalación. `fallback` no contacta ningún modelo. El modo conversacional
 de Ollama ya no está disponible.
 
 Jarvis define el perfil mediante argumentos privados del proceso de programación. No escribe ni

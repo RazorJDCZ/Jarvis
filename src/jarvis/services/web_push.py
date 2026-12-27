@@ -171,13 +171,15 @@ class WebPush:
                 self.store.delete("subscription", subscription["id"])
                 continue
             from jarvis.services.organizer import inbox_session
+            from jarvis.services.workflows import WORKFLOW_INBOX
 
             sessions = {subscription["session"]} | {
                 s
                 for s in capabilities.outbox.sessions()
                 if inbox_session(s) == subscription["session"]
             }
-            pending = []
+            # The owner may read a notice on the PC before mobile push runs.
+            pending = capabilities.outbox.recent(WORKFLOW_INBOX)
             for session in sessions:
                 offset = 0
                 while True:
@@ -210,7 +212,7 @@ class WebPush:
                             "title": "Jarvis",
                             "body": "Tienes un pendiente o recordatorio para revisar.",
                             "tag": item["notification_id"],
-                            "url": "/organizer",
+                            "url": item.get("url", "/organizer"),
                         },
                     )
                     self.store.put("push_delivery", key, {"sent": time.time()})

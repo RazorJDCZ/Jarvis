@@ -1,0 +1,14 @@
+node_modules
+/.tmp/
+/backups/
+/appa-limpio.zip
+dist
+dist-ssr
+*.local
+.env
+.env.*
+!.env.example
+src-tauri/target
+src-tauri/gen
+src-tauri/.tauri
+*.log

@@ -96,6 +96,32 @@ async def main():
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     await page.goto(f"http://127.0.0.1:{port}")
                     await page.wait_for_function("() => appState.initialized")
+                    boundaries = await page.evaluate(r"""() => ({
+                      decimal: lastSpeechBoundary("El valor es 3.", true),
+                      abbreviated: lastSpeechBoundary("Revisa el Dr. ", true),
+                      combined: lastSpeechBoundary("El Dr. Pérez revisó 3.14. Seguimos. ", true),
+                    })""")
+                    assert boundaries == {
+                        "decimal": 0,
+                        "abbreviated": 0,
+                        "combined": len("El Dr. Pérez revisó 3.14. Seguimos."),
+                    }
+                    await page.route("**/api/test/voice-batch", lambda route: route.fulfill(
+                        content_type="application/x-ndjson",
+                        body=json.dumps({
+                            "event": "done", "response": "La primera frase quedó lista. Seguimos.",
+                        }) + "\n",
+                    ))
+                    app.state.tts.synthesize.reset_mock()
+                    await page.evaluate("""async () => {
+                      appState.ttsAvailable = true;
+                      return receiveAssistantStream("/api/test/voice-batch");
+                    }""")
+                    app.state.tts.synthesize.assert_awaited_once_with(
+                        "La primera frase quedó lista. Seguimos."
+                    )
+                    await page.reload()
+                    await page.wait_for_function("() => appState.initialized")
                     await page.locator("#muteButton").click()
                     await page.locator("#textInput").fill("Conversa conmigo acerca de descansar")
                     await page.locator('#textForm button[type="submit"]').click()

@@ -62,13 +62,59 @@ def test_external_steam_library_reference_is_never_followed(tmp_path: Path) -> N
         encoding="utf-8",
     )
     (steamapps / "libraryfolders.vdf").write_text(
-        f'"path" "{outside}"',
+        f'"libraryfolders" {{ "0" {{ "path" "{outside.as_posix()}" }} }}',
         encoding="utf-8",
     )
 
     games = GameLibrary(steam_roots=(injected,)).inventory()
 
     assert games == ()
+
+
+def test_default_steam_inventory_can_read_registered_libraries(tmp_path: Path) -> None:
+    steamapps = tmp_path / "steam" / "steamapps"
+    steamapps.mkdir(parents=True)
+    external = tmp_path / "other-drive" / "SteamLibrary" / "steamapps"
+    external.mkdir(parents=True)
+    (steamapps / "libraryfolders.vdf").write_text(
+        '"libraryfolders"\n{\n"0"\n{\n"path" "'
+        + str(external.parent).replace("\\", "\\\\")
+        + '"\n}\n}\n',
+        encoding="utf-8",
+    )
+    (external / "appmanifest_123.acf").write_text(
+        '"appid" "123"\n"name" "Gang Beasts"\n"installdir" "Gang Beasts"',
+        encoding="utf-8",
+    )
+
+    library = GameLibrary(steam_roots=(steamapps.parent,), discover_steam_libraries=True)
+
+    assert [(game.name, game.launch_target) for game in library.inventory()] == [
+        ("Gang Beasts", "steam://rungameid/123"),
+    ]
+
+
+def test_epic_shortcuts_allow_only_game_launch_targets(tmp_path: Path) -> None:
+    target = "com.epicgames.launcher://apps/namespace%3Aitem%3ASugar?action=launch&silent=true"
+    links = {
+        "Rocket League®.url": f"[metadata]\nOther=0\n[InternetShortcut]\nURL={target}\n",
+        "Website.url": "[InternetShortcut]\nURL=https://example.org\n",
+        "Executable.url": "[InternetShortcut]\nURL=file:///C:/fake.exe\n",
+        "Different action.url": (
+            f"[InternetShortcut]\nURL={target.replace('launch&', 'install&')}\n"
+        ),
+        "Encoded path.url": f"[InternetShortcut]\nURL={target.replace('Sugar', 'x%2fSugar')}\n",
+        "Ambiguous.url": f"[InternetShortcut]\nURL={target}\nURL=https://example.org\n",
+        "Wrong section.url": f"[metadata]\nURL={target}\n[InternetShortcut]\nIconIndex=0\n",
+    }
+    for name, contents in links.items():
+        (tmp_path / name).write_text(contents, encoding="utf-8")
+
+    games = GameLibrary(epic_shortcut_roots=(tmp_path,)).inventory()
+
+    assert [(game.name, game.game_id, game.launch_target) for game in games] == [
+        ("Rocket League®", "Sugar", target),
+    ]
 
 
 def test_malformed_or_incomplete_manifests_are_ignored(tmp_path: Path) -> None:

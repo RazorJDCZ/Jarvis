@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -318,6 +320,32 @@ def test_finance_archive_preserves_each_message_in_the_same_gmail_thread(finance
     assert len(mail.store.list(True)) == 1
     assert len(mail.store.archived_messages()) == 2
     assert tracker.summary("2026-10")["total_spent"] == "7.00"
+
+
+def test_finance_counts_notification_copies_once_without_merging_equal_purchases(finance):
+    tracker, mail, account = finance
+    add_purchase(mail, account, "original", 20, 10, "12.34", "KFC")
+    add_purchase(mail, account, "different-purchase", 20, 10, "12.34", "KFC")
+    original = next(
+        row for row in mail.store.archived_messages() if row["version"] == "original"
+    )
+    with mail.store.db() as db:
+        db.execute(
+            "INSERT INTO accounts(id,provider,email) VALUES ('copy','google','copy@test.org')"
+        )
+    mail.store.archive("copy", {**original, "version": "copy", "thread_id": "different-thread"})
+    tracker.update(
+        original["id"], version="original", category="alimentacion", included=False,
+    )
+
+    tz = ZoneInfo("America/Guayaquil")
+    transactions, _ = tracker._transactions(
+        datetime(2026, 10, 1, tzinfo=tz), datetime(2026, 11, 1, tzinfo=tz)
+    )
+    assert {item["version"]: item["included"] for item in transactions} == {
+        "original": False, "different-purchase": True,
+    }
+    assert tracker.summary("2026-10")["total_spent"] == "12.34"
 
 
 def test_finance_review_can_exclude_and_recategorize_without_changing_mail(finance):

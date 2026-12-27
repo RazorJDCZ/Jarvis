@@ -4,6 +4,7 @@ import io
 import json
 import wave
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import numpy as np
@@ -316,7 +317,7 @@ async def test_kokoro_is_preferred_and_generates_pcm_wav(tmp_path: Path) -> None
 
 @pytest.mark.asyncio
 async def test_deep_male_onyx_is_the_default_voice(tmp_path: Path) -> None:
-    settings = Settings(project_root=tmp_path, kokoro_voice="am_onyx", kokoro_speed=1.20)
+    settings = Settings(project_root=tmp_path, kokoro_voice="am_onyx", kokoro_speed=1.28)
     provider = PiperTTS(settings)
 
     class FakeKokoro:
@@ -333,12 +334,12 @@ async def test_deep_male_onyx_is_the_default_voice(tmp_path: Path) -> None:
     audio = await provider.synthesize("Buenas noches, Juan Diego.")
 
     assert Preferences().voice == "am_onyx"
-    assert Preferences().voice_speed == pytest.approx(1.20)
+    assert Preferences().voice_speed == pytest.approx(1.28)
     assert audio.startswith(b"RIFF")
     assert fake_kokoro.invocation == (
         "Buenas noches, Juan Diego.",
         "am_onyx",
-        1.20,
+        1.28,
         "es",
     )
 
@@ -364,9 +365,35 @@ def test_tts_compresses_long_silence_without_changing_spoken_samples() -> None:
     with wave.open(io.BytesIO(compressed), "rb") as wav_file:
         result = np.frombuffer(wav_file.readframes(wav_file.getnframes()), dtype=np.int16)
         assert wav_file.getframerate() == sample_rate
-    assert len(result) == len(spoken) * 2 + int(sample_rate * 0.10)
+    assert len(result) == len(spoken) * 2 + int(sample_rate * 0.08)
     assert np.array_equal(result[: len(spoken)], spoken)
     assert np.array_equal(result[-len(spoken) :], spoken)
+
+
+@pytest.mark.asyncio
+async def test_voice_caps_long_low_energy_pause_and_keeps_short_pause(tmp_path: Path) -> None:
+    sample_rate = 24_000
+    spoken = np.full(sample_rate // 10, 12_000, dtype=np.int16)
+    short_pause = np.zeros(sample_rate // 20, dtype=np.int16)
+    long_pause = np.zeros(sample_rate, dtype=np.int16)
+    long_pause[::120] = 280  # A faint tail prevents a continuous zero-silence run.
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as writer:
+        writer.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
+        writer.writeframes(
+            np.concatenate((spoken, short_pause, spoken, long_pause, spoken)).tobytes()
+        )
+    provider = PiperTTS(Settings(project_root=tmp_path))
+    provider._synthesize = AsyncMock(return_value=audio.getvalue())
+
+    result = await provider.synthesize("Ya quedó. Tiene 3.14. Lo revisó el Dr. Pérez.")
+
+    with wave.open(io.BytesIO(result), "rb") as reader:
+        frames = np.frombuffer(reader.readframes(reader.getnframes()), dtype=np.int16)
+    assert len(frames) == len(spoken) * 3 + len(short_pause) + sample_rate // 2
+    assert np.array_equal(frames[len(spoken) : len(spoken) + len(short_pause)], short_pause)
+    assert np.array_equal(frames[-len(spoken) :], spoken)
+    provider._synthesize.assert_awaited_once_with("Ya quedó. Tiene 3.14. Lo revisó el Dr. Pérez.")
 
 
 @pytest.mark.asyncio

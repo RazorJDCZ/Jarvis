@@ -7,10 +7,24 @@ import random
 import re
 import time
 from datetime import UTC, datetime
+from email.utils import parseaddr
 from html.parser import HTMLParser
 from urllib.parse import quote, urlsplit
 
 import httpx
+
+BANK_NOTIFICATION_SENDERS = {
+    "bancaenlinea@produbanco.com": "Produbanco",
+    "banco@pichincha.com": "Banco Pichincha",
+    "documentoselectronicos@pichincha.com": "Banco Pichincha",
+    "bancavirtual@bancoguayaquil.com": "Banco Guayaquil",
+}
+
+_GMAIL_EXCLUDED_LABELS = {"SENT", "DRAFT", "SPAM", "TRASH"}
+_GMAIL_OTHER_CATEGORIES = {
+    "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS",
+}
+_GMAIL_PRIMARY = "in:inbox category:primary -in:sent -in:drafts"
 
 PROVIDERS = {
     "google": {
@@ -31,6 +45,10 @@ PROVIDERS = {
         "api": "https://graph.microsoft.com/v1.0/me",
     },
 }
+
+
+def sender_address(value: object) -> str:
+    return parseaddr(str(value or ""))[1].strip().casefold()
 
 
 class MailError(RuntimeError):
@@ -123,6 +141,8 @@ class MailProvider:
             return 40
         if path.endswith("/messages/send"):
             return 100
+        if path.endswith("/messages") or "/messages/" in path:
+            return 5
         return 1
 
     async def pace(self, cost):
@@ -280,54 +300,89 @@ class MailProvider:
         data = await self.get(self.api, {"$select": "mail,userPrincipalName"})
         return data.get("mail") or data["userPrincipalName"]
 
-    async def gmail_page(self, since, page_token=None, max_results=20):
+    async def _gmail_message_list(self, query, page_token, max_results):
         if self.name != "google":
             raise MailError("La paginación de Gmail requiere una cuenta de Google")
-        params = {"q": f"in:inbox after:{int(since)}", "maxResults": max_results}
+        params = {"q": query, "maxResults": max_results}
         if page_token:
             params["pageToken"] = page_token
-        listing = await self.get(self.api + "/threads", params)
-        rows = []
-        for thread in listing.get("threads", []):
-            detail = await self.get(
-                self.api + "/threads/" + quote(thread["id"], safe=""), {"format": "full"}
+        listing = await self.get(self.api + "/messages", params)
+        messages = listing.get("messages", [])
+        next_page = listing.get("nextPageToken", "")
+        if (
+            not isinstance(messages, list)
+            or not isinstance(next_page, str)
+            or any(
+                not isinstance(item, dict)
+                or not isinstance(item.get("id"), str)
+                or not item["id"]
+                for item in messages
             )
-            messages = [
-                m
-                for m in detail.get("messages", [])
-                if not {"SENT", "DRAFT"}.intersection(m.get("labelIds", []))
-            ]
-            if not messages:
-                continue
-            parsed = []
-            url = "https://mail.google.com/mail/u/0/#all/" + quote(thread["id"], safe="")
-            for current in messages:
-                payload = current.get("payload") or {}
-                headers = {
-                    h["name"].lower(): h["value"]
-                    for h in payload.get("headers", [])
-                    if h.get("name")
-                }
-                parsed.append(
-                    {
-                        "thread_id": thread["id"],
-                        "version": current["id"],
-                        "subject": plain(headers.get("subject", "Sin asunto"))[:300],
-                        "sender": plain(headers.get("from", ""))[:300],
-                        "received": datetime.fromtimestamp(
-                            int(current.get("internalDate", 0)) / 1000, UTC
-                        ).isoformat(),
-                        "url": url,
-                        "body": gmail_body(payload) or plain(current.get("snippet")),
-                        "message_id": plain(headers.get("message-id", ""))[:500],
-                        "reply_to": plain(
-                            headers.get("reply-to", headers.get("from", ""))
-                        )[:300],
-                    }
-                )
-            latest = max(parsed, key=lambda item: item["received"])
-            rows.append({**latest, "_thread_messages": parsed})
-        return rows, listing.get("nextPageToken", "")
+        ):
+            raise MailError("Gmail devolvió una lista de mensajes inválida")
+        return messages, next_page
+
+    async def gmail_primary_ids(self, since):
+        versions = set()
+        seen_tokens = set()
+        page = ""
+        while True:
+            messages, page = await self._gmail_message_list(
+                f"{_GMAIL_PRIMARY} after:{int(since)}", page, 500,
+            )
+            versions.update(message["id"] for message in messages)
+            if not page:
+                return versions
+            if page in seen_tokens:
+                raise MailError("Gmail repitió una página al verificar Principal")
+            seen_tokens.add(page)
+
+    async def gmail_page(self, since, page_token=None, max_results=20):
+        senders = " ".join(f"from:{address}" for address in BANK_NOTIFICATION_SENDERS)
+        query = f"in:inbox {{category:primary {senders}}} -in:sent -in:drafts after:{int(since)}"
+        messages, next_page = await self._gmail_message_list(query, page_token, max_results)
+        rows = []
+        for item in messages:
+            current = await self.gmail_message(item["id"])
+            if current:
+                rows.append(current)
+        return rows, next_page
+
+    async def gmail_message(self, version):
+        try:
+            current = await self.get(
+                self.api + "/messages/" + quote(version, safe=""), {"format": "full"}
+            )
+        except MailError as exc:
+            if exc.code in {"404", "notFound"}:
+                return None
+            raise
+        labels = set(current.get("labelIds", []))
+        if "INBOX" not in labels or labels & _GMAIL_EXCLUDED_LABELS:
+            return None
+        payload = current.get("payload") or {}
+        headers = {
+            h["name"].lower(): h["value"] for h in payload.get("headers", []) if h.get("name")
+        }
+        sender = plain(headers.get("from", ""))[:300]
+        primary = not labels & _GMAIL_OTHER_CATEGORIES
+        if not primary and sender_address(sender) not in BANK_NOTIFICATION_SENDERS:
+            return None
+        thread_id = current["threadId"]
+        return {
+            "thread_id": thread_id,
+            "version": current["id"],
+            "subject": plain(headers.get("subject", "Sin asunto"))[:300],
+            "sender": sender,
+            "received": datetime.fromtimestamp(
+                int(current["internalDate"]) / 1000, UTC
+            ).isoformat(),
+            "url": "https://mail.google.com/mail/u/0/#all/" + quote(thread_id, safe=""),
+            "body": gmail_body(payload) or plain(current.get("snippet")),
+            "message_id": plain(headers.get("message-id", ""))[:500],
+            "reply_to": plain(headers.get("reply-to", sender))[:300],
+            "primary": primary,
+        }
 
     async def messages(self, since):
         if self.name == "google":

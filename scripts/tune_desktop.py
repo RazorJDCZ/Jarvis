@@ -37,7 +37,7 @@ def main():
     preferences = root / ".data" / "preferences.json"
     if not preferences.exists():
         preferences.write_text(
-            json.dumps({"proactive": True, "performance": "adaptive", "voice_speed": 1.0}),
+            json.dumps({"proactive": True, "performance": "adaptive", "voice_speed": 1.28}),
             encoding="utf-8",
         )
     print(json.dumps({"ram_gb": round(total, 2), "settings": values, "backup": str(backup)}))

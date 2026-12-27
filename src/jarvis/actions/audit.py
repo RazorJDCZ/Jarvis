@@ -11,6 +11,9 @@ from jarvis.actions.models import ActionOutcome, PreparedAction, PreparedWorkflo
 _SENSITIVE_ARGUMENTS = frozenset(
     {
         "content",
+        "instruction",
+        "window",
+        "pdf_version",
         "dialog_message",
         "dialog_title",
         "options",
@@ -28,6 +31,7 @@ _SENSITIVE_RESULTS = frozenset(
         "clipboard.read",
         "clipboard.analyze",
         "dialog.choose",
+        "desktop.pro",
         "screen.ask",
         "screen.click",
         "screen.describe",

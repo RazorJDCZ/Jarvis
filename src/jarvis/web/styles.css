@@ -1,3 +1,23 @@
+@property --primary {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ff3658;
+}
+@property --secondary {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #277eff;
+}
+@property --line {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: rgba(255, 54, 88, .2);
+}
+@property --pro-glow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
 :root {
   color-scheme: dark;
   --void: #03050d;
@@ -18,8 +38,145 @@
   --danger: #ff5f78;
   --success: #5ff3bd;
   --orb-size: clamp(292px, 29vw, 384px);
+  transition: --primary 900ms ease, --secondary 900ms ease, --line 900ms ease,
+    --pro-glow 1000ms ease;
   font-family: "Bahnschrift", "Segoe UI Variable", "Segoe UI", sans-serif;
   background: var(--void);
+}
+.notification-card-link { display: inline-flex; align-items: center; min-height: 40px; color: var(--primary); font-size: 12px; }
+
+html.jarvis-pro {
+  --pro-glow: rgba(111, 64, 208, .36);
+  --primary: #bd82ff;
+  --secondary: #8c88ff;
+  --line: rgba(185, 112, 255, .26);
+  --line-hot: rgba(193, 128, 255, .7);
+  --cyan-bright: #f1e5ff;
+  --panel: rgba(25, 11, 45, .86);
+  --panel-solid: #1b1030;
+  --muted: #b89bc8;
+}
+
+body:not(.organizer-view)::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 44%, var(--pro-glow), transparent 68%);
+}
+
+:is(.ambient-grid, .atmosphere, .neural-field) { transition: filter 900ms ease; }
+html.jarvis-pro :is(.ambient-grid, .atmosphere, .neural-field) {
+  filter: hue-rotate(-80deg);
+}
+
+html.jarvis-pro .orb-control {
+  filter: drop-shadow(0 0 34px rgba(173, 104, 255, .36));
+}
+
+html.jarvis-pro .orbit {
+  border-color: rgba(178, 113, 255, .33);
+}
+
+.conversation-panel {
+  transition: border-color 900ms ease;
+}
+html.jarvis-pro .conversation-panel {
+  border-color: var(--line-hot);
+}
+
+.pro-controls {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  width: min(100%, 440px);
+}
+
+.pro-controls .control-button {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 46px;
+  padding: 8px 24px 8px 12px;
+  border-color: var(--line);
+  background: linear-gradient(112deg, var(--panel-solid), #080d19);
+  color: var(--text);
+  transition: border-color 500ms ease, box-shadow 650ms ease, background-color 650ms ease;
+}
+.pro-controls .control-button:hover,
+.pro-controls .control-button[aria-pressed="true"] {
+  border-color: var(--primary);
+  box-shadow: inset 2px 0 var(--primary), inset 0 0 22px var(--pro-glow);
+}
+.pro-icon {
+  width: 21px;
+  height: 21px;
+  flex: 0 0 21px;
+  stroke: var(--primary);
+  stroke-width: 1.45;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pro-location-button:not([hidden]) {
+  animation: pro-location-appear 700ms 100ms ease both;
+}
+.pro-location-button span { min-width: 0; }
+.pro-location-button small { overflow-wrap: anywhere; }
+@keyframes pro-location-appear {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
+.pro-controls [hidden] { display: none; }
+#proStatus { color: var(--primary); font-size: 12px; }
+#proLocationError { color: var(--warning); margin: 0; font-size: 12px; }
+#proLocationError:empty { display: none; }
+.pro-form label { display: grid; gap: 6px; }
+.pro-form :is(input,textarea) {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--void);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+@media (max-width: 420px) {
+  .pro-controls { width: 100%; gap: 6px; }
+  .pro-controls .control-button { padding-inline: 9px 12px; }
+  .pro-controls .pro-location-button { max-width: 62%; }
+  .pro-controls .pro-location-button strong { line-height: 1.3; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root, :is(.ambient-grid, .atmosphere, .neural-field) { transition: none; }
+  .pro-location-button:not([hidden]) { animation: none; }
+}
+
+body.pro-offer #actionDescription {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: min(25vh, 200px);
+  overflow: auto;
+}
+
+html.native-android body.mobile-chat-hidden.pro-offer .conversation-panel {
+  transform: none;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+body {
+  animation: 180ms cubic-bezier(.2,.75,.25,1) both jarvis-page-in;
+}
+
+@keyframes jarvis-page-in {
+  from { opacity: .76; transform: translateY(3px); }
 }
 
 * {
@@ -1154,6 +1311,58 @@ h1 span {
   box-shadow: inset 0 0 16px rgba(255, 54, 88, 0.08);
 }
 
+.notification-center-button {
+  position: relative;
+  min-height: 28px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #bda3ad;
+  border: 1px solid rgba(255, 54, 88, 0.2);
+  background: rgba(4, 15, 24, 0.58);
+  cursor: pointer;
+  font-size: 6px;
+  letter-spacing: 0.12em;
+  transition: 160ms ease;
+}
+
+.notification-center-button svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+}
+
+.notification-center-button:hover,
+.notification-center-button:focus-visible,
+.notification-center-button.has-notifications {
+  color: var(--cyan-bright);
+  border-color: rgba(67, 232, 203, 0.38);
+  background: rgba(67, 232, 203, 0.055);
+}
+
+.notification-center-button strong {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  display: grid;
+  place-items: center;
+  color: #fff3f5;
+  border-radius: 8px;
+  background: var(--danger);
+  box-shadow: 0 0 12px rgba(255, 54, 88, 0.35);
+  font: 700 8px/1 "Segoe UI", sans-serif;
+  letter-spacing: 0;
+}
+
+.notification-center-button strong[hidden] {
+  display: none;
+}
+
 .live-chip {
   color: var(--success);
   font-size: 7px;
@@ -1764,6 +1973,132 @@ h1 span {
 
 .remote-dialog-body {
   padding: 18px;
+}
+
+.notification-center-dialog {
+  width: min(560px, calc(100vw - 28px));
+}
+
+.notification-center-shell {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.notification-center-heading {
+  flex: 0 0 auto;
+}
+
+.notification-center-summary {
+  padding: 13px 18px;
+  flex: 0 0 auto;
+  border-bottom: 1px solid rgba(255, 54, 88, 0.1);
+  background: linear-gradient(90deg, rgba(39, 126, 255, 0.08), transparent);
+}
+
+.notification-center-summary span {
+  color: var(--success);
+  font-size: 7px;
+  letter-spacing: 0.16em;
+}
+
+.notification-center-summary p {
+  margin: 6px 0 0;
+  color: #9c7885;
+  font: 10px/1.45 "Segoe UI", sans-serif;
+}
+
+.notification-list {
+  min-height: 260px;
+  max-height: min(590px, calc(100vh - 180px));
+  padding: 12px;
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 54, 88, 0.4) rgba(2, 12, 20, 0.25);
+}
+
+.notification-card {
+  position: relative;
+  padding: 12px 13px 13px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 54, 88, 0.13);
+  border-left: 2px solid rgba(39, 126, 255, 0.5);
+  background: linear-gradient(105deg, rgba(39, 126, 255, 0.05), rgba(255, 54, 88, 0.045));
+}
+
+.notification-card.is-new {
+  border-left-color: var(--success);
+  background: linear-gradient(105deg, rgba(67, 232, 203, 0.08), rgba(255, 54, 88, 0.04));
+}
+
+.notification-card.is-new::after {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 9px var(--success);
+  content: "";
+}
+
+.notification-card-meta {
+  padding-right: 14px;
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.notification-card-meta span,
+.notification-card-meta time {
+  color: var(--cyan);
+  font-size: 6px;
+  letter-spacing: 0.14em;
+}
+
+.notification-card-meta time {
+  color: #846571;
+  text-align: right;
+  letter-spacing: 0.06em;
+}
+
+.notification-card p,
+.notification-empty p {
+  margin: 8px 0 0;
+  color: #e5ccd5;
+  font: 12px/1.5 "Segoe UI", sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.notification-empty {
+  min-height: 240px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  text-align: center;
+}
+
+.notification-empty > span {
+  color: rgba(67, 232, 203, 0.72);
+  font-size: 34px;
+}
+
+.notification-empty strong {
+  margin-top: 9px;
+  color: #eedce3;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.notification-empty p {
+  max-width: 300px;
+  color: #8f707c;
+  font-size: 10px;
 }
 
 .remote-summary {
@@ -3408,6 +3743,42 @@ html.native-android .conversation-panel .panel-heading > div:first-child small,
 html.native-android .conversation-meta,
 html.native-android #controlDeckCompactButton {
   display: none;
+}
+
+html.native-android .notification-center-button {
+  min-width: 42px;
+  min-height: 38px;
+  padding: 0 10px;
+  justify-content: center;
+  border-radius: 11px;
+}
+
+html.native-android .notification-center-button > span {
+  display: none;
+}
+
+html.native-android .notification-center-button strong {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+}
+
+html.native-android .notification-center-dialog {
+  width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
+}
+
+html.native-android .notification-center-shell {
+  height: 100dvh;
+  max-height: 100dvh;
+}
+
+html.native-android .notification-list {
+  max-height: none;
+  flex: 1 1 auto;
+  padding: 12px 14px calc(18px + env(safe-area-inset-bottom));
 }
 
 html.native-android .conversation-panel .panel-heading > div:first-child span {

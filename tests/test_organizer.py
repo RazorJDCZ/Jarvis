@@ -419,6 +419,51 @@ def test_today_ignores_completed_tasks_and_orders_deadlines(organizer):
     assert [t["id"] for t in organizer.today()["tasks"]] == ["early", "later"]
 
 
+def test_lightweight_today_defers_proposals_and_finance(organizer, monkeypatch):
+    monkeypatch.setattr(
+        organizer,
+        "proposals",
+        Mock(side_effect=AssertionError("proposals must be lazy")),
+    )
+    monkeypatch.setattr(
+        organizer.finance,
+        "summary",
+        Mock(side_effect=AssertionError("finance must be lazy")),
+    )
+
+    result = organizer.today(include_heavy=False)
+
+    assert result["proposals"] == []
+    assert result["finance"] is None
+
+
+def test_organizer_overview_and_proposals_are_paginated(organizer):
+    for index in range(9):
+        organizer.store.put(
+            "proposal",
+            f"fixture:{index}",
+            {
+                "id": f"fixture:{index}",
+                "title": f"Proposal {index}",
+                "state": "review",
+            },
+        )
+    app = create_app(organizer.config)
+    with TestClient(app) as client:
+        overview = client.get("/api/organizer/overview")
+        first = client.get("/api/organizer/proposals?offset=0&limit=4")
+        second = client.get("/api/organizer/proposals?offset=4&limit=4")
+
+    assert overview.status_code == 200
+    assert overview.json()["finance"] is None
+    assert overview.json()["proposals"] == []
+    assert first.status_code == 200
+    assert first.json()["total"] == 9
+    assert len(first.json()["items"]) == 4
+    assert first.json()["has_more"] is True
+    assert len(second.json()["items"]) == 4
+
+
 @pytest.mark.asyncio
 async def test_push_delivery_retry_dedup_revocation_and_privacy(organizer, tmp_path):
     outbox = NotificationStore(tmp_path / "notifications.sqlite3")
@@ -599,7 +644,13 @@ def test_reliability_api_creates_and_reverifies_backup(organizer):
 
 
 def test_real_webpush_encrypts_and_signs_without_external_network(organizer, monkeypatch):
+    import platform
+
     import requests
+
+    # aiohttp probes the OS during import. Keep this test independent of Windows'
+    # platform metadata and of any shell probe the standard library may use.
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
 
     captured = []
 

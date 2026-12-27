@@ -18,6 +18,21 @@ class OrganizerStore:
                 "CREATE TABLE IF NOT EXISTS records "
                 "(kind TEXT, id TEXT, value TEXT NOT NULL, PRIMARY KEY(kind,id))"
             )
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS organizer_revision (id INTEGER PRIMARY KEY, version INTEGER NOT NULL);
+                INSERT OR IGNORE INTO organizer_revision VALUES (1, 0);
+                CREATE TRIGGER IF NOT EXISTS organizer_revision_insert AFTER INSERT ON records
+                WHEN NEW.kind IN ('google_event','capture','proposal','pro_job','conditional_reminder','delivery')
+                     OR (NEW.kind='meta' AND NEW.id='appa')
+                BEGIN UPDATE organizer_revision SET version=version+1 WHERE id=1; END;
+                CREATE TRIGGER IF NOT EXISTS organizer_revision_delete AFTER DELETE ON records
+                WHEN OLD.kind IN ('google_event','capture','proposal','pro_job','conditional_reminder','delivery')
+                BEGIN UPDATE organizer_revision SET version=version+1 WHERE id=1; END;
+            """)
+
+    def revision(self):
+        with self.db() as db:
+            return db.execute("SELECT version FROM organizer_revision WHERE id=1").fetchone()[0]
 
     @contextmanager
     def db(self):

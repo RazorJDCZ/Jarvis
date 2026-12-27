@@ -18,8 +18,8 @@ Una solicitud remota debe superar las dos capas:
 
 Jarvis fija la primera identidad autorizada en SQLite, o usa
 `JARVIS_REMOTE_ALLOWED_LOGIN` cuando el script puede obtenerla. Las cookies de sesión son
-`HttpOnly`, `Secure` y `SameSite=Strict`; su contenido es aleatorio y solo se conserva un hash en
-memoria. Al reiniciar Jarvis hay que volver a usar la passkey, pero no repetir el emparejamiento.
+`HttpOnly`, `Secure` y `SameSite=Strict`; Jarvis conserva un hash de sesión. Una sesión vigente puede sobrevivir un reinicio normal. Si
+vence, vuelve a desbloquear con la passkey del dispositivo.
 Las claves privadas nunca llegan a Jarvis.
 
 Referencias técnicas:

@@ -5,12 +5,14 @@ import re
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 
+from jarvis.actions.desktop_pro import desktop_intent
 from jarvis.actions.engine import ActionEngine
 from jarvis.actions.models import ActionOutcome
 from jarvis.actions.parser import DeterministicActionParser, normalize_request
 from jarvis.config import (
     Settings,
     build_private_person_prompt,
+    build_response_grounding_prompt,
     build_self_analysis_prompt,
     build_system_prompt,
 )
@@ -80,6 +82,7 @@ class ConversationService:
         self.profile_store = profile_store or LocalProfileStore(settings.user_profile_path)
         self.memory = memory or MemoryService(settings)
         self._history: OrderedDict[str, list[dict[str, str]]] = OrderedDict()
+        self._truncated_history: set[str] = set()
         self.analysis = AnalysisCoordinator(
             ttl_seconds=settings.deep_analysis_confirmation_seconds,
             max_sessions=settings.max_sessions,
@@ -96,7 +99,8 @@ class ConversationService:
         if new_session:
             max_sessions = max(1, self.settings.max_sessions)
             while len(self._history) >= max_sessions:
-                self._history.popitem(last=False)
+                evicted, _ = self._history.popitem(last=False)
+                self._truncated_history.discard(evicted)
             self._history[session_id] = []
         self._history.move_to_end(session_id)
         return self._history[session_id], new_session
@@ -109,8 +113,13 @@ class ConversationService:
                 {"role": "assistant", "content": assistant.strip()},
             )
         )
-        max_history = max(1, self.settings.max_history_messages)
-        history[:] = history[-max_history:]
+        self._trim_history(session_id, history)
+
+    def _trim_history(self, session_id: str, history: list[dict[str, str]]) -> None:
+        limit = max(1, self.settings.max_history_messages)
+        if len(history) > limit:
+            self._truncated_history.add(session_id)
+            del history[:-limit]
 
     def _supersede_pending_action(self, session_id: str) -> None:
         supersede = getattr(self.actions, "supersede_pending", None)
@@ -291,6 +300,7 @@ class ConversationService:
         *,
         remote: bool = False,
         attachment_ids: tuple[str, ...] = (),
+        pro_project: str | None = None,
     ) -> ConversationReply:
         capabilities = getattr(self.actions, "capabilities", None)
         traces = getattr(capabilities, "traces", None)
@@ -305,12 +315,28 @@ class ConversationService:
                 metadata={"attachments": len(attachment_ids), "remote": remote},
             )
         try:
-            reply = await self._reply(
-                session_id,
-                message,
-                remote=remote,
-                attachment_ids=attachment_ids,
-            )
+            if pro_project is not None or desktop_intent(message):
+                if attachment_ids:
+                    self._supersede_pending_action(session_id)
+                    reply = ConversationReply(
+                        "Para usar un archivo con Pro, guárdalo en la carpeta configurada "
+                        "y dime su nombre en el chat.",
+                        "action-engine",
+                    )
+                else:
+                    action = await self.actions.try_handle(
+                        session_id, message, remote=remote, pro_project=pro_project
+                    )
+                    answer = action.message if action is not None else "Dime qué quieres que haga."
+                    self._append_exchange(session_id, message, answer)
+                    reply = ConversationReply(answer, "action-engine", action)
+            else:
+                reply = await self._reply(
+                    session_id,
+                    message,
+                    remote=remote,
+                    attachment_ids=attachment_ids,
+                )
         except Exception as exc:
             if traces is not None and trace_id is not None:
                 traces.add_span(trace_id, "request.failed", "failed", type(exc).__name__)
@@ -551,16 +577,15 @@ class ConversationService:
         )
         history, new_session = self._ensure_history(session_id)
         history.append({"role": "user", "content": message.strip()})
-        max_history = max(1, self.settings.max_history_messages)
-        history[:] = history[-max_history:]
+        self._trim_history(session_id, history)
         if profile_answer:
             history.append({"role": "assistant", "content": profile_answer})
-            history[:] = history[-max_history:]
+            self._trim_history(session_id, history)
             return ConversationReply(profile_answer, "personal-profile")
         if verification is not None and verification.direct_answer:
             response = verification.direct_answer
             history.append({"role": "assistant", "content": response})
-            history[:] = history[-max_history:]
+            self._trim_history(session_id, history)
             return ConversationReply(response, "verified-information")
 
         verification_context = verification.evidence if verification is not None else ""
@@ -611,19 +636,25 @@ class ConversationService:
             system_prompt = (
                 "Eres JARVIS, el asistente personal de Juan Diego. Están conversando de manera "
                 "informal en español. Contesta directamente a lo que acaba de decir, con "
-                "calidez y lenguaje cotidiano, en una o dos frases cortas. Sé juguetón, rápido "
-                "de ingenio y usa sarcasmo ligero o humor seco cuando encaje; una pulla breve es "
-                "suficiente y nunca debe ir contra Juan Diego, sus errores o algo que le duela. "
+                "calidez y lenguaje cotidiano, en una o dos frases cortas. El humor es opcional: "
+                "si encaja, puede tratar sobre la situación descrita, nunca sobre supuestos "
+                "antecedentes de Juan Diego, sus errores o algo que le duela. Ante una alegría "
+                "o una preocupación personal, prioriza reconocer lo que cuenta sin añadir una "
+                "pulla ni comparar con cómo le iba antes. "
                 "Puedes ser cercano sin hablar como terapeuta ni ofrecerte a trabajar en cada "
                 "respuesta. "
                 "No uses emojis, pictogramas ni emoticonos; esta respuesta se leerá en voz alta. "
-                "Usa el historial para seguir el hilo. Si corrige un malentendido, reconócelo "
-                "brevemente y responde a lo que quiso decir; no expliques tus instrucciones. "
+                "Usa el historial para seguir el hilo. Actualiza los datos que corrija y reconoce "
+                "un malentendido solo si realmente aparece en tu respuesta anterior; no inventes "
+                "una equivocación para darle la razón. No expliques tus instrucciones. "
                 "No inventes recuerdos, causas de su estado de ánimo, experiencias propias ni "
                 "actividad mientras él no estaba. No des informes del sistema ni afirmes haber "
                 "comprobado o hecho nada. No repitas la respuesta anterior ni añadas ofertas "
                 "de ayuda. Haz una pregunta solo si nace de lo que acaba de contar."
             )
+        system_prompt += "\n\n" + build_response_grounding_prompt(
+            history_truncated=session_id in self._truncated_history,
+        )
         if attachment_context:
             system_prompt += (
                 "\n\nLos siguientes adjuntos fueron seleccionados expl\u00edcitamente para esta "
@@ -658,13 +689,14 @@ class ConversationService:
             elif not analytical:
                 response = self._sanitize_private_person_factual(response)
         history.append({"role": "assistant", "content": response})
-        history[:] = history[-max_history:]
+        self._trim_history(session_id, history)
         if not attachment_ids:
             await asyncio.to_thread(self.memory.remember_exchange, session_id, message, response)
         return ConversationReply(response, self.provider_name)
 
     def reset(self, session_id: str) -> None:
         self._history.pop(session_id, None)
+        self._truncated_history.discard(session_id)
         self.analysis.reset(session_id)
         self.actions.reset(session_id)
         self.memory.reset_session(session_id)

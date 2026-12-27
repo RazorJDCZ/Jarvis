@@ -14,6 +14,8 @@ import android.media.AudioRecord;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.os.IBinder;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.webkit.CookieManager;
 
@@ -50,12 +52,21 @@ public final class AmbientVoiceService extends Service {
     private static final int SAMPLE_RATE = 16_000;
     private static final int CHUNK_SAMPLES = 320;
     private static final int MAX_CHUNKS = 900;
+    private static final String STANDBY = "Di Jarvis para empezar";
+    private static final String CONVERSATION = "Conversación activa · sigue hablando";
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
 
     private final AtomicBoolean stopRequested = new AtomicBoolean(false);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable expireConversation = () -> {
+        if (RUNNING.get() && !stopRequested.get()) updateNotification(STANDBY);
+    };
     private Thread worker;
     private AudioRecord recorder;
     private String baseUrl;
+    private String sessionId;
+    private volatile HttpURLConnection voiceConnection;
+    private int nextConversationSeconds;
 
     public static boolean isRunning() {
         return RUNNING.get();
@@ -95,9 +106,10 @@ public final class AmbientVoiceService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        startForeground(NOTIFICATION, notification("Escuchando solo cuando digas Jarvis"));
+        startForeground(NOTIFICATION, notification(STANDBY));
         if (RUNNING.compareAndSet(false, true)) {
             stopRequested.set(false);
+            sessionId = "android-ambient-" + UUID.randomUUID();
             worker = new Thread(this::recordLoop, "jarvis-ambient-microphone");
             worker.start();
         }
@@ -126,6 +138,7 @@ public final class AmbientVoiceService extends Service {
     }
 
     private void updateNotification(String status) {
+        mainHandler.removeCallbacks(expireConversation);
         getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(status));
     }
 
@@ -184,6 +197,7 @@ public final class AmbientVoiceService extends Service {
                     preRoll.clear();
                     silenceChunks = 0;
                     recorder.stop();
+                    nextConversationSeconds = 0;
                     String nextStatus = handleUtterance(wav);
                     if (nextStatus == null) {
                         stopRequested.set(true);
@@ -192,6 +206,9 @@ public final class AmbientVoiceService extends Service {
                     if (!stopRequested.get()) {
                         recorder.startRecording();
                         updateNotification(nextStatus);
+                        if (nextConversationSeconds > 0) {
+                            mainHandler.postDelayed(expireConversation, nextConversationSeconds * 1000L);
+                        }
                     }
                 }
             }
@@ -201,6 +218,7 @@ public final class AmbientVoiceService extends Service {
                 updateNotification("El micrófono se interrumpió");
             }
         } finally {
+            mainHandler.removeCallbacks(expireConversation);
             releaseRecorder();
             RUNNING.set(false);
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -257,16 +275,20 @@ public final class AmbientVoiceService extends Service {
             JSONObject done = sendVoice(audio);
             if (done == null) return "No recibí una respuesta completa; sigo atento";
             if (!done.optBoolean("accepted", false)) {
-                return "No escuché Jarvis; sigo atento";
+                return "conversation".equals(done.optString("ambient_state")) ? CONVERSATION : STANDBY;
             }
             String answer = done.optString("response", "").trim();
             if (!answer.isEmpty()) {
                 updateNotification(answer.length() > 110 ? answer.substring(0, 107) + "…" : answer);
-                playNeuralVoice(answer);
+                if (!stopRequested.get()) playNeuralVoice(answer);
             } else if (done.optBoolean("needs_command", false)) {
                 return "Te escucho; di ahora la instrucción";
             }
-            return "Escuchando solo cuando digas Jarvis";
+            if ("conversation".equals(done.optString("ambient_state")) && !stopRequested.get()) {
+                nextConversationSeconds = renewAfterPlayback(done);
+                if (nextConversationSeconds > 0) return CONVERSATION;
+            }
+            return STANDBY;
         } catch (VoiceRequestException error) {
             Log.w(LOG_TAG, "Ambient voice request rejected with HTTP " + error.statusCode);
             if (error.statusCode == 401 || error.statusCode == 403) {
@@ -275,7 +297,7 @@ public final class AmbientVoiceService extends Service {
             }
             return "El núcleo rechazó la voz; sigo atento";
         } catch (Exception error) {
-            Log.w(LOG_TAG, "Ambient voice request failed", error);
+            if (!stopRequested.get()) Log.w(LOG_TAG, "Ambient voice request failed", error);
             return "Sin conexión con tu PC; volveré a intentarlo";
         }
     }
@@ -283,38 +305,64 @@ public final class AmbientVoiceService extends Service {
     private JSONObject sendVoice(byte[] audio) throws Exception {
         String boundary = "Jarvis" + UUID.randomUUID().toString().replace("-", "");
         HttpURLConnection connection = open("/api/voice/stream", "POST");
-        connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-        connection.setChunkedStreamingMode(8192);
-        try (DataOutputStream output = new DataOutputStream(connection.getOutputStream())) {
-            formField(output, boundary, "session_id", "android-ambient");
-            formField(output, boundary, "wake_mode", "true");
-            formField(output, boundary, "wake_fast", "false");
-            output.writeBytes("--" + boundary + "\r\n");
-            output.writeBytes("Content-Disposition: form-data; name=\"audio\"; filename=\"ambient.wav\"\r\n");
-            output.writeBytes("Content-Type: audio/wav\r\n\r\n");
-            output.write(audio);
-            output.writeBytes("\r\n--" + boundary + "--\r\n");
-        }
-        int statusCode = connection.getResponseCode();
-        if (statusCode != 200) {
-            connection.disconnect();
-            throw new VoiceRequestException(statusCode);
-        }
-        JSONObject done = null;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                connection.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                JSONObject event = new JSONObject(line);
-                if ("done".equals(event.optString("event"))) done = event;
-                if ("error".equals(event.optString("event"))) {
-                    throw new IllegalStateException(event.optString("detail"));
+        voiceConnection = connection;
+        try {
+            connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            connection.setChunkedStreamingMode(8192);
+            try (DataOutputStream output = new DataOutputStream(connection.getOutputStream())) {
+                formField(output, boundary, "session_id", sessionId);
+                formField(output, boundary, "wake_mode", "true");
+                formField(output, boundary, "wake_fast", "false");
+                output.writeBytes("--" + boundary + "\r\n");
+                output.writeBytes("Content-Disposition: form-data; name=\"audio\"; filename=\"ambient.wav\"\r\n");
+                output.writeBytes("Content-Type: audio/wav\r\n\r\n");
+                output.write(audio);
+                output.writeBytes("\r\n--" + boundary + "--\r\n");
+            }
+            int statusCode = connection.getResponseCode();
+            if (statusCode != 200) throw new VoiceRequestException(statusCode);
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    connection.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    JSONObject event = new JSONObject(line);
+                    if ("done".equals(event.optString("event"))) return event;
+                    if ("error".equals(event.optString("event"))) {
+                        throw new IllegalStateException(event.optString("detail"));
+                    }
                 }
             }
+            return null;
         } finally {
             connection.disconnect();
+            voiceConnection = null;
         }
-        return done;
+    }
+
+    private int renewAfterPlayback(JSONObject response) {
+        String token = response.optString("ambient_token");
+        if (token.isEmpty()) return response.optInt("ambient_seconds", 0);
+        HttpURLConnection connection = null;
+        try {
+            connection = open("/api/voice/ambient/playback", "POST");
+            connection.setConnectTimeout(2200);
+            connection.setReadTimeout(2200);
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            byte[] body = new JSONObject().put("session_id", sessionId).put("token", token)
+                    .toString().getBytes(StandardCharsets.UTF_8);
+            try (DataOutputStream output = new DataOutputStream(connection.getOutputStream())) {
+                output.write(body);
+            }
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    connection.getInputStream(), StandardCharsets.UTF_8))) {
+                JSONObject result = new JSONObject(reader.readLine());
+                return result.optBoolean("active") ? result.optInt("seconds") : 0;
+            }
+        } catch (Exception error) {
+            return response.optInt("ambient_seconds", 0);
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
     }
 
     private void formField(DataOutputStream output, String boundary, String name, String value)
@@ -351,7 +399,11 @@ public final class AmbientVoiceService extends Service {
             });
             player.prepare();
             player.start();
-            finished.await(120, TimeUnit.SECONDS);
+            long deadline = android.os.SystemClock.elapsedRealtime() + 120_000;
+            while (!stopRequested.get() && android.os.SystemClock.elapsedRealtime() < deadline
+                    && !finished.await(100, TimeUnit.MILLISECONDS)) {
+                // Let the notification stop action cut playback promptly.
+            }
         } finally {
             player.release();
             if (!audio.delete()) audio.deleteOnExit();
@@ -407,6 +459,9 @@ public final class AmbientVoiceService extends Service {
 
     private void stopAmbient() {
         stopRequested.set(true);
+        HttpURLConnection active = voiceConnection;
+        if (active != null) new Thread(active::disconnect, "jarvis-ambient-disconnect").start();
+        mainHandler.removeCallbacks(expireConversation);
         releaseRecorder();
         RUNNING.set(false);
         stopForeground(STOP_FOREGROUND_REMOVE);

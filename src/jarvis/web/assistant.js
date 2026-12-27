@@ -2,6 +2,22 @@
 
 const TEXT_STREAM_TIMEOUT_MS = 300000;
 const VOICE_STREAM_TIMEOUT_MS = 180000;
+const SPEECH_BATCH_LIMIT = 1500;
+const SPEECH_BATCH_WAIT_MS = 280;
+const SHORT_SPEECH_PERIOD = /(?:\b(?:sr|sra|srta|dr|dra|prof|profa|ud|uds|aprox|núm|pág|ej|etc|av|ing)|(?:^|\s)[A-Za-zÁÉÍÓÚÑ]|\d)\.$/iu;
+
+function lastSpeechBoundary(text, allowTrailing = false) {
+  let boundary = 0;
+  for (const match of text.matchAll(/([.!?])(?=\s)|\n{2,}/g)) {
+    const end = match.index + match[0].length;
+    // A dot at the end of an incoming token could still belong to a decimal,
+    // an initial, or an abbreviation that continues in the next token.
+    if (!allowTrailing && !text.slice(end).trim()) continue;
+    if (match[1] === "." && SHORT_SPEECH_PERIOD.test(text.slice(0, end))) continue;
+    boundary = end;
+  }
+  return boundary;
+}
 
 function resampleVoice(samples, sampleRate) {
   if (sampleRate === 16000) return samples;
@@ -26,6 +42,7 @@ async function receiveAssistantStream(url, options, timeoutMs = TEXT_STREAM_TIME
   let article = null;
   let text = "";
   let pendingSpeech = "";
+  let speechTimer;
   let speechQueue = Promise.resolve();
   let finalPayload = null;
   let timedOut = false;
@@ -35,18 +52,17 @@ async function receiveAssistantStream(url, options, timeoutMs = TEXT_STREAM_TIME
   }, timeoutMs);
   appState.streaming = true;
   const cancelled = () => controller.signal.aborted || generation !== appState.operationGeneration;
-  const enqueue = (sentence) => {
-    if (!sentence.trim() || appState.muted) return;
-    // Synthesize upcoming speech while the previous fragment is playing. This removes the
-    // artificial multi-second gap that otherwise appears after every streamed sentence.
+  const enqueue = (batch) => {
+    if (!batch.trim() || appState.muted) return;
+    // Preload the next batch while the current one plays.
     const preparedAudio = appState.ttsAvailable
-      ? prepareSpeech(sentence).catch((error) => ({ error }))
+      ? prepareSpeech(batch).catch((error) => ({ error }))
       : Promise.resolve(null);
     speechQueue = speechQueue.then(async () => {
       if (cancelled()) return;
       const prepared = await preparedAudio;
       if (cancelled()) return;
-      await speak(sentence, prepared);
+      await speak(batch, prepared);
       const speechGeneration = appState.speechGeneration;
       let recorded = false;
       while (appState.speaking && !cancelled() && speechGeneration === appState.speechGeneration) {
@@ -58,6 +74,21 @@ async function receiveAssistantStream(url, options, timeoutMs = TEXT_STREAM_TIME
       }
     });
   };
+  const flushSpeech = (final = false) => {
+    window.clearTimeout(speechTimer);
+    speechTimer = null;
+    while (pendingSpeech.length > SPEECH_BATCH_LIMIT) {
+      const head = pendingSpeech.slice(0, SPEECH_BATCH_LIMIT);
+      const end = lastSpeechBoundary(head) || head.lastIndexOf(" ") || head.length;
+      const split = end > 0 ? end : head.length;
+      enqueue(pendingSpeech.slice(0, split));
+      pendingSpeech = pendingSpeech.slice(split).trimStart();
+    }
+    const boundary = final ? pendingSpeech.length : lastSpeechBoundary(pendingSpeech, true);
+    if (!boundary) return;
+    enqueue(pendingSpeech.slice(0, boundary));
+    pendingSpeech = pendingSpeech.slice(boundary).trimStart();
+  };
   const append = (chunk) => {
     if (!article) {
       addMessage("jarvis", "", "JARVIS");
@@ -67,11 +98,11 @@ async function receiveAssistantStream(url, options, timeoutMs = TEXT_STREAM_TIME
     text += chunk;
     article.querySelector("p").textContent = text;
     pendingSpeech += chunk;
-    // Speak complete sentences only; never manufacture a result or action confirmation.
-    let match;
-    while ((match = pendingSpeech.match(/^([\s\S]*?[.!?](?:\s|$)|[\s\S]{80,240}\n)/))) {
-      enqueue(match[0]);
-      pendingSpeech = pendingSpeech.slice(match[0].length);
+    // Keep adjacent sentences in one audio clip when the server delivers them together.
+    // Starting a separate synthesis and player at every period adds gaps outside the WAV.
+    if (pendingSpeech.length > SPEECH_BATCH_LIMIT) flushSpeech();
+    if (speechTimer === null || speechTimer === undefined) {
+      speechTimer = window.setTimeout(flushSpeech, SPEECH_BATCH_WAIT_MS);
     }
   };
   try {
@@ -92,6 +123,7 @@ async function receiveAssistantStream(url, options, timeoutMs = TEXT_STREAM_TIME
         if (event.event === "error") throw new Error(event.detail);
         if (event.event === "done") {
           finalPayload = event;
+          if (event.ambient_state) updateAmbientConversation(event.ambient_state, event.ambient_seconds);
           timing.response_ms = Math.round(performance.now() - started);
           if (event.transcript && event.accepted) {
             addMessage("user", event.transcript);
@@ -100,9 +132,9 @@ async function receiveAssistantStream(url, options, timeoutMs = TEXT_STREAM_TIME
           if (!text && event.response) append(event.response);
           if (article && event.response) article.querySelector("p").textContent = event.response;
           if (article && event.trace_id) attachTraceDetails(article, event.trace_id);
+          if (article && event.action) attachActionLinks(article, event.action);
           if (event.action) handleAction(event.action);
-          enqueue(pendingSpeech);
-          pendingSpeech = "";
+          flushSpeech(true);
           appState.lastTiming = { ...timing, server: event.timings_ms };
         }
       }
@@ -115,6 +147,9 @@ async function receiveAssistantStream(url, options, timeoutMs = TEXT_STREAM_TIME
     window.clearTimeout(timeoutTimer);
     await speechQueue;
     if (cancelled()) throw new DOMException("Cancelado", "AbortError");
+    if (finalPayload.ambient_token) {
+      await renewAmbientAfterPlayback(finalPayload.ambient_token, controller.signal);
+    }
     appState.lastTiming = { ...timing, server: finalPayload.timings_ms };
     return finalPayload;
   } catch (error) {
@@ -127,6 +162,7 @@ async function receiveAssistantStream(url, options, timeoutMs = TEXT_STREAM_TIME
     throw error;
   } finally {
     window.clearTimeout(timeoutTimer);
+    window.clearTimeout(speechTimer);
     appState.activeControllers.delete(controller);
     if (generation === appState.operationGeneration) {
       appState.streaming = false;
@@ -249,7 +285,7 @@ async function loadAssistantPanel() {
   };
   select("Rendimiento de la PC", "performance", [["adaptive", "Adaptativo"], ["economy", "Ahorrar memoria"], ["quality", "Priorizar calidad cuando haya recursos"]], preferences.performance);
   select("Voz", "voice", [["am_onyx", "Onyx · masculina grave"], ["em_santa", "Santa · masculina cálida"], ["em_alex", "Alex · masculina clara"], ["ef_dora", "Dora · femenina"]], preferences.voice);
-  select("Velocidad de voz", "voice_speed", [["0.90", "Pausada"], ["1", "Normal"], ["1.10", "Natural"], ["1.20", "Ágil"]], String(preferences.voice_speed));
+  select("Velocidad de voz", "voice_speed", [["0.90", "Pausada"], ["1", "Normal"], ["1.10", "Natural"], ["1.20", "Ágil"], ["1.28", "Fluida"], ["1.35", "Rápida"]], String(preferences.voice_speed));
   select("Resumen diario y avisos anticipados", "proactive", [["false", "Desactivados"], ["true", "Activados"]], String(preferences.proactive));
   select("Nivel mínimo de avisos", "notification_level", [["all", "Todos"], ["important", "Solo importantes y urgentes"], ["urgent", "Solo urgentes"]], preferences.notification_level);
   const hours = Array.from({ length: 24 }, (_, hour) => [String(hour), `${String(hour).padStart(2, "0")}:00`]);

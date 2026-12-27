@@ -12,17 +12,21 @@ import asyncio
 import json
 import tempfile
 import time
-from dataclasses import replace
+from collections import Counter
 from pathlib import Path
-from unittest.mock import patch
+from statistics import median
 
 from jarvis.actions.models import ActionPlan, ActionWorkflowPlan, BlockedIntent
 from jarvis.actions.parser import DeterministicActionParser
 from jarvis.actions.planner import LocalActionPlanner
-from jarvis.config import Settings
-from jarvis.providers.brain import OllamaBrain
+from jarvis.providers.brain import CodexBrain
 from jarvis.services.conversation import ConversationService
 from jarvis.services.profile import LocalProfileStore
+
+try:
+    from scripts.evaluation_support import OwnedProcesses, isolated_settings, timestamp
+except ModuleNotFoundError:
+    from evaluation_support import OwnedProcesses, isolated_settings, timestamp
 
 
 class NoActions:
@@ -633,18 +637,29 @@ async def run(args):
         cases = [case for case in cases if case["id"] in args.ids.split(",")]
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    config = Settings()
+    if not cases:
+        raise ValueError("No matching evaluation cases")
+    with (
+        tempfile.TemporaryDirectory(prefix="jarvis-language-") as folder,
+        isolated_settings(folder) as config,
+        OwnedProcesses(output / "cleanup.json") as processes,
+    ):
+        return await evaluate_cases(cases, output, config, args.timeout, processes)
+
+
+async def evaluate_cases(cases, output, config, timeout, processes=None):
     metadata = {
-        "model": config.ollama_model,
-        "date": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "model": config.codex_model,
+        "effort": config.codex_effort,
+        "provider": "codex",
+        "date": timestamp(),
         "dialogs": len(cases),
         "planned_turns": sum(len(c["turns"]) for c in cases),
         "history_messages": config.max_history_messages,
         "tools": "absent; parser observations only, no executor or agent inference",
         "profile": "empty; production personal profile is not loaded",
         "memory": "disabled; only current dialog history",
-        "verification": "disabled; no external web or account calls",
-        "warm_model": "3m keep-alive override only for this evaluation process",
+        "verification": "disabled; only synthetic prompts sent through Codex authentication",
         "judging": "criteria recorded before generation; human review required",
     }
     (output / "cases.json").write_text(
@@ -654,22 +669,11 @@ async def run(args):
         json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(json.dumps(metadata, ensure_ascii=True), flush=True)
-    with tempfile.TemporaryDirectory(prefix="jarvis-language-") as folder:
-        config = replace(
-            config,
-            project_root=Path(folder),
-            memory_enabled=False,
-            semantic_enabled=False,
-            voice_preload=False,
-            safe_actions_enabled=False,
-            action_model_planning=False,
-            capabilities_enabled=False,
-            information_verification_enabled=False,
-            appa_auto_discover=False,
-        )
-        brain = OllamaBrain(config)
+    brain = CodexBrain(config)
+    rows = []
+    try:
         actions = NoActions(config)
-        profile = LocalProfileStore(Path(folder) / "empty-profile.json")
+        profile = LocalProfileStore(config.project_root / "empty-profile.json")
         service = ConversationService(
             config, brain, actions, verifier=NoVerification(), profile_store=profile
         )
@@ -685,16 +689,14 @@ async def run(args):
                         "routing_probe": actions.inspect(turn["message"]),
                     }
                     try:
-                        with patch("jarvis.providers.brain.model_keep_alive", return_value="3m"):
-                            answer = await service.reply(case["id"], turn["message"])
-                            row["initial_provider"] = answer.provider
-                            if answer.provider == "analysis-confirmation":
-                                row["interruption"] = answer.text
-                                answer = await service.reply(case["id"], "versión normal")
+                        answer = await asyncio.wait_for(
+                            service.reply(case["id"], turn["message"]), timeout=timeout
+                        )
                         row.update(response=answer.text, provider=answer.provider)
                     except Exception as exc:
                         row.update(error=type(exc).__name__ + ": " + str(exc)[:250])
                     row["seconds"] = round(time.perf_counter() - started, 2)
+                    rows.append(row)
                     log.write(json.dumps(row, ensure_ascii=False) + "\n")
                     completed += 1
                     print(
@@ -702,8 +704,34 @@ async def run(args):
                         f"{row.get('provider', 'ERROR')} {row['seconds']}s",
                         flush=True,
                     )
+                    if "error" in row:
+                        # Later turns in this dialog would otherwise lack the failed exchange.
+                        print(
+                            "Stopping at provider error; rerun the complete affected dialog.",
+                            flush=True,
+                        )
+                        return 1
+                    if processes is not None and completed % 10 == 0:
+                        await brain.close()
+                        await asyncio.to_thread(processes.recycle)
                 service.reset(case["id"])
+    finally:
+        await brain.close()
+        durations = sorted(row["seconds"] for row in rows if "error" not in row)
+        summary = {
+            "planned_turns": metadata["planned_turns"],
+            "completed_turns": len(rows),
+            "errors": [row["id"] for row in rows if "error" in row],
+            "providers": dict(Counter(row.get("provider", "error") for row in rows)),
+            "median_complete_response_seconds": median(durations) if durations else None,
+            "max_complete_response_seconds": max(durations) if durations else None,
+            "semantic_grade": "not computed; review every response against its recorded criterion",
+        }
+        (output / "summary.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
     print("Evaluation complete. Review responses against the recorded criteria.", flush=True)
+    return 1 if summary["errors"] else 0
 
 
 if __name__ == "__main__":
@@ -711,4 +739,5 @@ if __name__ == "__main__":
     parser.add_argument("--output", default=".data/language-eval")
     parser.add_argument("--ids", default="", help="Comma-separated dialog IDs for targeted reruns")
     parser.add_argument("--cases", default="", help="Optional JSON suite with the same case schema")
-    asyncio.run(run(parser.parse_args()))
+    parser.add_argument("--timeout", type=float, default=90, help="Maximum seconds per turn")
+    raise SystemExit(asyncio.run(run(parser.parse_args())))

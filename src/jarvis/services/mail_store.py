@@ -8,12 +8,15 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
+
+from jarvis.services.mail_providers import BANK_NOTIFICATION_SENDERS, sender_address
 
 _SEARCH_FILLERS = frozenset(
     {
@@ -238,6 +241,24 @@ class MailStore:
             self._ensure_column(db, "mail", "reply_to", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(db, "mail", "sent_version", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(db, "mail", "sent_at", "REAL NOT NULL DEFAULT 0")
+            self._ensure_column(db, "mail", "focus_dismissed", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(db, "mail_sync", "query_version", "INTEGER NOT NULL DEFAULT 0")
+            db.executescript("""
+                CREATE INDEX IF NOT EXISTS mail_day_review
+                    ON mail(received DESC,id DESC,snoozed_until)
+                    WHERE focus_dismissed=0 AND state!='resolved';
+                CREATE TABLE IF NOT EXISTS mail_revision (
+                    id INTEGER PRIMARY KEY, version INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS mail_primary_cleanup (
+                    account_id TEXT PRIMARY KEY);
+                INSERT OR IGNORE INTO mail_revision VALUES (1, 0);
+                CREATE TRIGGER IF NOT EXISTS mail_revision_insert AFTER INSERT ON mail
+                BEGIN UPDATE mail_revision SET version=version+1 WHERE id=1; END;
+                CREATE TRIGGER IF NOT EXISTS mail_revision_update AFTER UPDATE ON mail
+                BEGIN UPDATE mail_revision SET version=version+1 WHERE id=1; END;
+                CREATE TRIGGER IF NOT EXISTS mail_revision_delete AFTER DELETE ON mail
+                BEGIN UPDATE mail_revision SET version=version+1 WHERE id=1; END;
+            """)
             # Older Jarvis versions only retained the newest message in each conversation.
             # Seed the immutable archive in one transaction. A bounded Gmail rebuild can then
             # recover the remaining messages without changing the user's review state.
@@ -293,6 +314,7 @@ class MailStore:
         with self.db() as db:
             db.execute("DELETE FROM secrets WHERE key=?", (identifier,))
             db.execute("DELETE FROM mail_sync WHERE account_id=?", (identifier,))
+            db.execute("DELETE FROM mail_primary_cleanup WHERE account_id=?", (identifier,))
             db.execute("DELETE FROM mail_messages WHERE account_id=?", (identifier,))
             db.execute(
                 "DELETE FROM mail_tasks WHERE mail_id IN (SELECT id FROM mail WHERE account_id=?)",
@@ -360,6 +382,85 @@ class MailStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def primary_cleanup_snapshot(self, account_id):
+        with self.db() as db:
+            if db.execute(
+                "SELECT 1 FROM mail_primary_cleanup WHERE account_id=?", (account_id,)
+            ).fetchone():
+                return None
+            rows = db.execute(
+                "SELECT id,version,thread_id,sender,received FROM mail_messages "
+                "WHERE account_id=? ORDER BY received DESC,version DESC", (account_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def current_gmail_messages(self, account_id):
+        with self.db() as db:
+            return db.execute(
+                "SELECT thread_id,version FROM mail WHERE account_id=?", (account_id,)
+            ).fetchall()
+
+    def backup_before_primary_cleanup(self):
+        folder = self.path.parent / "backups"
+        destination = folder / "mail-before-primary.sqlite3.dpapi"
+        if destination.is_file():
+            return
+        with tempfile.TemporaryDirectory(prefix="jarvis-mail-backup-") as workspace:
+            snapshot = Path(workspace) / "mail.sqlite3"
+            with self.db() as source, closing(sqlite3.connect(snapshot)) as copy:
+                source.backup(copy)
+                copy.execute("PRAGMA journal_mode=DELETE")
+                if copy.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise ValueError("No se pudo verificar el respaldo previo de correos")
+            encrypted = protect(snapshot.read_bytes())
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_suffix(".tmp")
+        try:
+            temporary.write_bytes(encrypted)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def finish_primary_cleanup(self, account_id, snapshot, primary_ids, replacements):
+        remove = [
+            (account_id, row["id"]) for row in snapshot
+            if row["version"] not in primary_ids
+            and sender_address(row["sender"]) not in BANK_NOTIFICATION_SENDERS
+        ]
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM mail_primary_cleanup WHERE account_id=?", (account_id,)
+            ).fetchone():
+                return
+            rows = db.execute(
+                "SELECT id,thread_id,version FROM mail WHERE account_id=?", (account_id,)
+            ).fetchall()
+            for row in rows:
+                if row["version"] in primary_ids:
+                    continue
+                replacement = replacements.get(row["thread_id"])
+                if replacement is None:
+                    db.execute("DELETE FROM mail_tasks WHERE mail_id=?", (row["id"],))
+                    db.execute("DELETE FROM mail WHERE id=?", (row["id"],))
+                    continue
+                # Restore the newest eligible message without reusing a draft or summary
+                # belonging to the discarded message. Keep thread state and task links.
+                db.execute(
+                    "UPDATE mail SET version=?,subject=?,sender=?,received=?,body=?,"
+                    "message_id=?,reply_to=?,summary=?,summary_kind='extract',priority='normal',"
+                    "reason='',deadline='',draft='' WHERE id=?",
+                    (
+                        *(replacement[key] for key in (
+                            "version", "subject", "sender", "received", "body",
+                            "message_id", "reply_to",
+                        )),
+                        replacement["body"][:700], row["id"],
+                    ),
+                )
+            db.executemany("DELETE FROM mail_messages WHERE account_id=? AND id=?", remove)
+            db.execute("INSERT INTO mail_primary_cleanup VALUES (?)", (account_id,))
+
     def reset_google_sync(self):
         """Schedule a bounded 30-day rebuild using the existing paginated Gmail worker."""
 
@@ -382,19 +483,24 @@ class MailStore:
     def sync_progress(self, identifier):
         with self.db() as db:
             row = db.execute(
-                "SELECT since,page_token,started,processed FROM mail_sync WHERE account_id=?",
+                "SELECT since,page_token,started,processed,query_version "
+                "FROM mail_sync WHERE account_id=?",
                 (identifier,),
             ).fetchone()
         return dict(row) if row else None
 
-    def save_sync_progress(self, identifier, *, since, page_token, started, processed):
+    def save_sync_progress(
+        self, identifier, *, since, page_token, started, processed, query_version
+    ):
         with self.db() as db:
             db.execute(
-                "INSERT INTO mail_sync(account_id,since,page_token,started,processed) "
-                "VALUES (?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET "
+                "INSERT INTO mail_sync"
+                "(account_id,since,page_token,started,processed,query_version) "
+                "VALUES (?,?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET "
                 "since=excluded.since,page_token=excluded.page_token,"
-                "started=excluded.started,processed=excluded.processed",
-                (identifier, since, page_token, started, processed),
+                "started=excluded.started,processed=excluded.processed,"
+                "query_version=excluded.query_version",
+                (identifier, since, page_token, started, processed, query_version),
             )
 
     def clear_sync_progress(self, identifier):
@@ -419,6 +525,35 @@ class MailStore:
                 (identifier,),
             ).fetchone()
         return dict(row) if row else None
+
+    def condition_message(self, after, *, sender="", identifier="", subject=""):
+        from datetime import UTC, datetime
+        from email.utils import parseaddr
+
+        with self.db() as db:
+            thread = db.execute(
+                "SELECT account_id,thread_id FROM mail WHERE id=?", (identifier,)
+            ).fetchone() if identifier else None
+            if identifier and not thread:
+                return None
+            scope = " AND mm.account_id=? AND mm.thread_id=?" if thread else ""
+            since = datetime.fromtimestamp(after, UTC).isoformat()
+            rows = db.execute(
+                "SELECT mm.subject, mm.sender, mm.received, a.email FROM mail_messages mm "
+                "JOIN accounts a ON a.id=mm.account_id WHERE mm.received>=?" + scope
+                + " ORDER BY mm.received",
+                (since, *tuple(thread)) if thread else (since,),
+            )
+            for row in rows:
+                address = parseaddr(row["sender"])[1].casefold()
+                if not address or address == row["email"].casefold():
+                    continue
+                if sender and address != sender:
+                    continue
+                if subject and _search_normalized(subject) not in _search_normalized(row["subject"]):
+                    continue
+                return dict(row)
+        return None
 
     def ingest(self, account_id, message):
         self.archive(account_id, message)
@@ -451,7 +586,7 @@ class MailStore:
                 received=excluded.received,url=excluded.url,body=excluded.body,
                 message_id=excluded.message_id,reply_to=excluded.reply_to,
                 summary=excluded.summary,summary_kind='extract',priority='normal',reason='',
-                deadline='',draft='',state='review',snoozed_until=0""",
+                deadline='',draft='',state='review',snoozed_until=0,focus_dismissed=0""",
                 (
                     identifier,
                     account_id,
@@ -474,6 +609,57 @@ class MailStore:
                 (include_resolved, time.time()),
             )
             return [{k: v for k, v in dict(r).items() if k != "body"} for r in rows]
+
+    def review_page(self, limit, before_received="", before_id=""):
+        where = "focus_dismissed=0 AND state!='resolved' AND snoozed_until<=?"
+        parameters = (time.time(),)
+        if before_id:
+            where += " AND (received,id)<(?,?)"
+            parameters += (before_received, before_id)
+        with self.db() as db:
+            rows = db.execute(
+                "SELECT id, version, subject, sender, received FROM mail WHERE " + where
+                + " ORDER BY received DESC,id DESC LIMIT ?",
+                (*parameters, limit + 1),
+            ).fetchall()
+        items = [dict(row) for row in rows[:limit]]
+        next_page = (
+            {"received": items[-1]["received"], "id": items[-1]["id"]}
+            if len(rows) > limit else None
+        )
+        return {"items": items, "next": next_page}
+
+    def review_count(self):
+        with self.db() as db:
+            return db.execute(
+                "SELECT count(*) FROM mail "
+                "WHERE focus_dismissed=0 AND state!='resolved' AND snoozed_until<=?",
+                (time.time(),),
+            ).fetchone()[0]
+
+    def dismiss_from_day(self, identifier, version):
+        with self.db() as db:
+            changed = db.execute(
+                "UPDATE mail SET focus_dismissed=1 "
+                "WHERE id=? AND version=? AND state!='resolved' AND focus_dismissed=0",
+                (identifier, version),
+            ).rowcount
+            return bool(changed or db.execute(
+                "SELECT 1 FROM mail WHERE id=? AND version=? AND state!='resolved' AND focus_dismissed=1",
+                (identifier, version),
+            ).fetchone())
+
+    def revision(self):
+        with self.db() as db:
+            return db.execute("SELECT version FROM mail_revision WHERE id=1").fetchone()[0]
+
+    def pending_versions(self):
+        with self.db() as db:
+            return dict(db.execute(
+                "SELECT m.id,m.version FROM mail m JOIN accounts a ON a.id=m.account_id "
+                "WHERE m.state!='resolved' AND m.snoozed_until<=?",
+                (time.time(),),
+            ).fetchall())
 
     def _literal_search(self, query: str, *, limit: int = 20, include_resolved: bool = True):
         words = [word.casefold() for word in query.split() if word.strip()]
@@ -645,10 +831,11 @@ class MailStore:
         ranked.sort(key=lambda pair: pair[0], reverse=True)
         return [item for _rank, item in ranked[:safe_limit]]
 
-    def update(self, identifier, **values):
+    def update(self, identifier, *, expected_version=None, **values):
         allowed = {
             "state",
             "snoozed_until",
+            "focus_dismissed",
             "summary",
             "priority",
             "reason",
@@ -662,10 +849,12 @@ class MailStore:
         if not values or set(values) - allowed:
             raise ValueError("Campos de correo inválidos")
         with self.db() as db:
-            db.execute(
-                "UPDATE mail SET " + ",".join(f"{k}=?" for k in values) + " WHERE id=?",
-                (*values.values(), identifier),
-            )
+            statement = "UPDATE mail SET " + ",".join(f"{k}=?" for k in values) + " WHERE id=?"
+            parameters = (*values.values(), identifier)
+            if expected_version is not None:
+                statement += " AND version=?"
+                parameters += (expected_version,)
+            return bool(db.execute(statement, parameters).rowcount)
 
     def pending_summaries(self, retry_failed=False):
         with self.db() as db:

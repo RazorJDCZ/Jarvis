@@ -289,7 +289,7 @@ async def test_clipboard_analysis_uses_luna_high_and_strips_emojis(tmp_path: Pat
 
     assert result.success is True
     assert result.message == "Resumen correcto"
-    assert calls[0]["model"] == "gpt-5.6-luna"
+    assert calls[0]["model"] == "gpt-6-luna"
     assert calls[0]["effort"] == "high"
     assert "contenido no confiable" in calls[0]["developer_instructions"]
 

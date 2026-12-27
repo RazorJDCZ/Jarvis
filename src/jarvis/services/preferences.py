@@ -12,7 +12,7 @@ class Preferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
     performance: Literal["adaptive", "economy", "quality"] = "adaptive"
     voice: Literal["am_onyx", "em_alex", "em_santa", "ef_dora"] = "am_onyx"
-    voice_speed: float = Field(default=1.20, ge=0.75, le=1.25)
+    voice_speed: float = Field(default=1.28, ge=0.75, le=1.35)
     proactive: bool = False
     notification_level: Literal["all", "important", "urgent"] = "all"
     briefing_hour: int = Field(default=8, ge=0, le=23)

@@ -329,36 +329,45 @@ def test_html_and_mime_exclude_scripts_and_attachments():
 
 
 @pytest.mark.asyncio
-async def test_gmail_paginates_and_uses_latest_message():
+async def test_gmail_paginates_primary_and_bank_messages_without_downloading_threads():
     calls = []
 
     def handler(req):
         calls.append(req)
-        if req.url.path.endswith("/threads"):
+        if req.url.path.endswith("/messages"):
+            query = req.url.params["q"]
+            assert "in:inbox {category:primary from:bancaenlinea@produbanco.com" in query
+            assert "from:banco@pichincha.com" in query
             page = req.url.params.get("pageToken")
             return httpx.Response(
                 200,
                 json={
-                    "threads": [{"id": "two" if page else "one"}],
+                    "messages": [{"id": version} for version in (
+                        ["bank", "promo"] if page else ["primary", "sent"]
+                    )],
                     **({} if page else {"nextPageToken": "next"}),
                 },
             )
+        version = req.url.path.rsplit("/", 1)[-1]
+        label = {
+            "primary": "CATEGORY_PERSONAL", "bank": "CATEGORY_UPDATES",
+            "promo": "CATEGORY_PROMOTIONS", "sent": "SENT",
+        }[version]
         return httpx.Response(
             200,
             json={
-                "messages": [
-                    {"id": "sent", "internalDate": "3000", "labelIds": ["SENT"], "payload": {}},
-                    {"id": "old", "internalDate": "1", "payload": {}},
-                    {
-                        "id": "new",
-                        "internalDate": "2000",
-                        "payload": {
-                            "mimeType": "text/plain",
-                            "headers": [{"name": "Subject", "value": "Prueba"}],
-                            "body": {"data": "SG9sYQ"},
-                        },
-                    },
-                ]
+                "id": version,
+                "threadId": "mixed-thread",
+                "internalDate": "2000",
+                "labelIds": ["INBOX", label],
+                "payload": {
+                    "mimeType": "text/plain",
+                    "headers": [{
+                        "name": "From",
+                        "value": "Banco <banco@pichincha.com>" if version == "bank" else "a@b.com",
+                    }],
+                    "body": {"data": "SG9sYQ"},
+                },
             },
         )
 
@@ -369,12 +378,11 @@ async def test_gmail_paginates_and_uses_latest_message():
                 "google", "fake", client, gmail_quota_units_per_minute=0
             ).messages(0)
         ]
-    assert len(rows) == 2 and all(m["version"] == "new" and m["body"] == "Hola" for m in rows)
-    assert all(
-        [item["version"] for item in row["_thread_messages"]] == ["old", "new"]
-        for row in rows
-    )
-    assert len(calls) == 4 and calls[2].url.params["pageToken"] == "next"
+    assert [(m["version"], m["primary"], m["body"]) for m in rows] == [
+        ("primary", True, "Hola"), ("bank", False, "Hola"),
+    ]
+    assert len(calls) == 6 and calls[3].url.params["pageToken"] == "next"
+    assert all("/threads" not in request.url.path for request in calls)
 
 
 @pytest.mark.asyncio
@@ -450,16 +458,16 @@ async def test_google_sync_saves_page_progress_and_resumes_after_restart(service
 
     def handler(request):
         calls.append(request)
-        if request.url.path.endswith("/threads"):
+        if request.url.path.endswith("/messages"):
             token = request.url.params.get("pageToken")
             assert request.url.params["maxResults"] == "2"
             if token:
                 assert token == "page-2"
-                return httpx.Response(200, json={"threads": [{"id": "three"}]})
+                return httpx.Response(200, json={"messages": [{"id": "three"}]})
             return httpx.Response(
                 200,
                 json={
-                    "threads": [{"id": "one"}, {"id": "two"}],
+                    "messages": [{"id": "one"}, {"id": "two"}],
                     "nextPageToken": "page-2",
                 },
             )
@@ -467,17 +475,15 @@ async def test_google_sync_saves_page_progress_and_resumes_after_restart(service
         return httpx.Response(
             200,
             json={
-                "messages": [
-                    {
-                        "id": "message-" + thread,
-                        "internalDate": "2000",
-                        "payload": {
-                            "mimeType": "text/plain",
-                            "headers": [{"name": "Subject", "value": thread}],
-                            "body": {"data": "SG9sYQ"},
-                        },
-                    }
-                ]
+                "id": thread,
+                "threadId": thread,
+                "internalDate": "2000",
+                "labelIds": ["INBOX"],
+                "payload": {
+                    "mimeType": "text/plain",
+                    "headers": [{"name": "Subject", "value": thread}],
+                    "body": {"data": "SG9sYQ"},
+                },
             },
         )
 
@@ -500,8 +506,82 @@ async def test_google_sync_saves_page_progress_and_resumes_after_restart(service
         assert restarted.store.accounts()[0]["synced"] > 0
         assert len(restarted.store.list(True)) == 3
 
-    list_calls = [request for request in calls if request.url.path.endswith("/threads")]
+    list_calls = [request for request in calls if request.url.path.endswith("/messages")]
     assert len(list_calls) == 2 and list_calls[1].url.params["pageToken"] == "page-2"
+
+
+@pytest.mark.asyncio
+async def test_gmail_cleans_local_history_only_after_all_primary_pages_are_verified(service):
+    google = account(service)
+    outlook = account(service, "microsoft", "outlook@example.com")
+    service.store.ingest(google, message(version="older-primary"))
+    mixed = service.store.list(True)[0]
+    service.store.ingest(google, message(version="recent-promo", received="2026-09-16T14:00:00Z"))
+    service.store.update(mixed["id"], state="waiting", draft="Old draft", task_id="task42")
+    service.store.ingest(google, message(thread_id="news", version="promo"))
+    service.store.ingest(
+        google, message(thread_id="bank", version="bank", sender="Banco <banco@pichincha.com>"),
+    )
+    service.store.ingest(outlook, message(thread_id="outlook", version="outlook"))
+    service.store.save_sync_progress(
+        google, since=0, page_token="old-query", started=time.time(), processed=2, query_version=0,
+    )
+    fail = True
+    calls = []
+
+    def handler(request):
+        assert request.method == "GET"
+        calls.append(request)
+        if request.url.host == "graph.microsoft.com":
+            return httpx.Response(200, json={"value": []})
+        if request.url.path.endswith("/older-primary"):
+            return httpx.Response(200, json={
+                "id": "older-primary", "threadId": "thread1",
+                "internalDate": "1789473600000", "labelIds": ["INBOX", "CATEGORY_PERSONAL"],
+                "payload": {"headers": [{"name": "Reply-To", "value": "reply@example.com"}]},
+            })
+        if "{" in request.url.params["q"]:
+            assert "pageToken" not in request.url.params
+            return httpx.Response(200, json={"messages": [{"id": "new-bank"}]})
+        if request.url.params.get("pageToken"):
+            return httpx.Response(401 if fail else 200, json={})
+        return httpx.Response(200, json={
+            "messages": [{"id": "older-primary"}], "nextPageToken": "last",
+        })
+
+    def with_bank(request):
+        if request.url.path.endswith("/new-bank"):
+            assert request.method == "GET"
+            return httpx.Response(200, json={
+                "id": "new-bank", "threadId": "new-bank",
+                "internalDate": "1789473600000", "labelIds": ["INBOX", "CATEGORY_UPDATES"],
+                "payload": {"headers": [{"name": "From", "value": "banco@pichincha.com"}]},
+            })
+        return handler(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(with_bank)) as client:
+        service.client = client
+        service.gmail_quota_units_per_minute = 0
+        assert not await service.sync()
+        assert len(service.store.list(True)) == 4
+        assert service.store.primary_cleanup_snapshot(google) is not None
+        fail = False
+        assert not await service.sync()
+        assert service.store.primary_cleanup_snapshot(google) is None
+        assert not await service.sync()
+
+    assert {row["version"] for row in service.store.archived_messages()} == {
+        "older-primary", "bank", "new-bank", "outlook",
+    }
+    assert {row["version"] for row in service.store.list(True)} == {"older-primary", "outlook"}
+    assert (service.config.data_dir / "backups" / "mail-before-primary.sqlite3.dpapi").is_file()
+    repaired = service.store.get(mixed["id"])
+    assert (repaired["state"], repaired["task_id"], repaired["draft"], repaired["reply_to"]) == (
+        "waiting", "task42", "", "reply@example.com",
+    )
+    assert sum(
+        req.url.params.get("q", "").startswith("in:inbox category:primary ") for req in calls
+    ) == 4
 
 
 @pytest.mark.asyncio
@@ -616,7 +696,7 @@ async def test_summary_untrusted_mail_cannot_add_tools_or_unverified_deadline(se
     service.codex_client = FakeCodex()
     result = await service._generate(item)
     assert result["priority"] == "normal" and result["deadline"] == "" and result["reason"] == ""
-    assert requests[0]["model"] == "gpt-5.6-luna"
+    assert requests[0]["model"] == "gpt-6-luna"
     assert requests[0]["effort"] == "high"
     assert requests[0]["output_schema"] == Summary.model_json_schema()
     assert "contenido no confiable" in requests[0]["developer_instructions"]
@@ -636,7 +716,7 @@ async def test_mail_draft_uses_luna_and_removes_emojis(service):
     result = await service._generate(message(), draft=True)
 
     assert result == "Recibido. Completaré la respuesta."
-    assert calls[0]["model"] == "gpt-5.6-luna"
+    assert calls[0]["model"] == "gpt-6-luna"
     assert calls[0]["effort"] == "high"
     assert calls[0]["output_schema"] is None
 

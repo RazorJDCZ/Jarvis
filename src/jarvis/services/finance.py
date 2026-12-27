@@ -10,11 +10,10 @@ import statistics
 import unicodedata
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from email.utils import parseaddr
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from jarvis.services.mail_providers import MailError
+from jarvis.services.mail_providers import BANK_NOTIFICATION_SENDERS, MailError, sender_address
 
 TZ = ZoneInfo("America/Guayaquil")
 
@@ -48,13 +47,6 @@ _MONTHS = {
     "diciembre": 12,
 }
 
-_BANK_SENDERS = {
-    "bancaenlinea@produbanco.com": "Produbanco",
-    "banco@pichincha.com": "Banco Pichincha",
-    "documentoselectronicos@pichincha.com": "Banco Pichincha",
-    "bancavirtual@bancoguayaquil.com": "Banco Guayaquil",
-}
-
 _MERCHANT_NAMES = (
     (("kfc",), "KFC"),
     (("mcdonald",), "McDonald's"),
@@ -76,11 +68,6 @@ def _normalized(value: object) -> str:
 
 def _compact(value: object) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
-
-
-def _sender_address(value: object) -> str:
-    _name, address = parseaddr(str(value or ""))
-    return address.strip().casefold()
 
 
 def _cents(value: str) -> int | None:
@@ -292,8 +279,8 @@ def _category(kind: str, merchant: str, description: str) -> str:
 def _transaction(
     message: dict[str, object], owner_name: str = ""
 ) -> dict[str, object] | None:
-    sender = _sender_address(message.get("sender"))
-    bank = _BANK_SENDERS.get(sender)
+    sender = sender_address(message.get("sender"))
+    bank = BANK_NOTIFICATION_SENDERS.get(sender)
     if not bank:
         return None
     body = _compact(message.get("body"))
@@ -427,8 +414,8 @@ def _transaction(
 
 
 def _looks_unparsed(message: dict[str, object]) -> bool:
-    sender = _sender_address(message.get("sender"))
-    if sender not in _BANK_SENDERS:
+    sender = sender_address(message.get("sender"))
+    if sender not in BANK_NOTIFICATION_SENDERS:
         return False
     text = _normalized(message.get("body"))
     ignored = (
@@ -482,6 +469,7 @@ class FinanceTracker:
             limit=10_000,
         )
         transactions = []
+        copies = {}
         unparsed = []
         for row in rows:
             transaction = _transaction(row, self.owner_name)
@@ -505,7 +493,20 @@ class FinanceTracker:
                 transaction["reviewed"] = True
             else:
                 transaction["reviewed"] = False
-            transactions.append(transaction)
+            # Gmail's message version is mailbox-specific. The RFC Message-ID can
+            # identify a copy of the same notification in another thread or account.
+            message_id = str(row.get("message_id") or "").strip()
+            if not re.fullmatch(r"<[^<>\s@]+@[^<>\s@]+>", message_id):
+                transactions.append(transaction)
+                continue
+            identity = (
+                sender_address(row["sender"]), message_id,
+                transaction["kind"], transaction["direction"], transaction["amount_cents"],
+            )
+            previous_copy = copies.get(identity)
+            if previous_copy is None or (transaction["reviewed"] and not previous_copy["reviewed"]):
+                copies[identity] = transaction
+        transactions.extend(copies.values())
         for record in self.store.list("finance_manual"):
             try:
                 occurred = datetime.fromisoformat(str(record.get("occurred_at") or ""))

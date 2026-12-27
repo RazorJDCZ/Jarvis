@@ -1,5 +1,8 @@
 # Diagnóstico de lenguaje de Jarvis — 22 de septiembre de 2026
 
+Este informe describe el modelo local de esa fecha. La evaluación del proveedor actual
+está en el [diagnóstico del 30 de octubre de 2026](diagnostico-calidad-2026-10-30.md).
+
 Jarvis todavía no interpreta la conversación cotidiana con la consistencia esperada. Reconoce muchos saludos, correcciones sencillas y mensajes con errores de escritura, pero falla en expresiones figuradas, ironías, referencias entre personas y reconocimiento de ambigüedad. Además, completa algunos vacíos con hechos inventados y suele extenderse sin necesidad. Corregir el enrutamiento de un saludo no demuestra que el modelo comprenda bien el resto del lenguaje.
 
 Se obtuvieron y revisaron **207 respuestas reales del modelo local**: 137 de la batería principal, 38 de repeticiones y reformulaciones, y 32 de una comparación de instrucciones. Las primeras 175 respuestas corresponden a 129 diálogos. No se ejecutaron herramientas de Jarvis ni se accedió a correos, calendario o archivos personales para responder.

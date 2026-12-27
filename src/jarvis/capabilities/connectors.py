@@ -24,6 +24,10 @@ class ConnectorError(RuntimeError):
     pass
 
 
+class AppaConflict(ConnectorError):
+    pass
+
+
 _PRIORITIES = frozenset({"baja", "media", "alta"})
 _CATEGORIES = frozenset({"universidad", "personal", "trabajo", "finanzas", "salud", "otros"})
 
@@ -804,6 +808,8 @@ class AppaConnector:
             409: "Appa est\u00e1 ocupada; vuelve a intentarlo en un momento.",
             413: "La solicitud supera el l\u00edmite aceptado por Appa.",
         }.get(response.status_code, "Appa no pudo completar la operaci\u00f3n.")
+        if response.status_code == 409:
+            raise AppaConflict(detail)
         raise ConnectorError(detail)
 
     async def close(self) -> None:
@@ -943,6 +949,7 @@ class AppaConnector:
         category: str = "personal",
         reminder_at: str | None = None,
         project_id: str | None = None,
+        request_id: str | None = None,
     ) -> TaskItem:
         del session_id
         title = LocalTaskConnector._clean(title, 300, "t\u00edtulo")
@@ -970,7 +977,7 @@ class AppaConnector:
             "POST",
             "/tasks",
             json_body=payload,
-            extra_headers={"Idempotency-Key": uuid4().hex},
+            extra_headers={"Idempotency-Key": request_id or uuid4().hex},
         )
         return self._decode(self._json(response))
 
@@ -1048,6 +1055,35 @@ class AppaConnector:
         if parsed.tzinfo is None:
             raise ConnectorError(f"El campo {field} debe incluir zona horaria.")
         return parsed.isoformat()
+
+    async def revision(self) -> int | None:
+        if "sync.read" not in await self._load_capabilities():
+            return None
+        payload = self._json(await self._request("GET", "/sync/version"))
+        return int(payload["revision"])
+
+    async def open_record(self, kind: str, identifier: str):
+        await self._require_capabilities("navigation.write")
+        await self._request("POST", "/navigation", json_body={"kind": kind, "id": identifier})
+
+    async def save_delivery(self, identifier, task, events):
+        await self.check_delivery()
+        response = await self._request("POST", "/delivery", json_body={
+            "id": identifier, "task": task, "events": events,
+        })
+        return self._json(response)
+
+    async def check_delivery(self):
+        await self._require_capabilities("delivery.write")
+
+    async def check_reschedule(self):
+        await self._require_capabilities("calendar.reschedule")
+
+    async def reschedule(self, identifier, moves):
+        response = await self._request("POST", "/calendar/reschedule", json_body={
+            "id": identifier, "moves": moves,
+        })
+        return self._json(response)
 
     async def list_projects(self) -> list[ProjectItem]:
         await self._require_capabilities("projects.read")

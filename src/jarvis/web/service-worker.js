@@ -1,16 +1,18 @@
-const CACHE_NAME = "jarvis-assistant-interface-v38";
+const CACHE_NAME = "jarvis-assistant-interface-v52";
 const CACHE_PREFIX = "jarvis-assistant-interface-";
 const STATIC_ASSETS = [
   "/",
   "/organizer",
-  "/static/organizer.js?v=9",
-  "/static/organizer.css?v=9",
+  "/static/organizer.js?v=17",
+  "/static/organizer.css?v=16",
+  "/static/day-assistant.js?v=1",
+  "/static/organizer-web.js?v=2",
   "/static/mail.css",
   "/static/mail.js?v=2",
   "/static/mobile-shell.js?v=1",
-  "/static/styles.css?v=agent-v15",
-  "/static/app.js?v=agent-v19",
-  "/static/assistant.js?v=assistant-v8",
+  "/static/styles.css?v=agent-v21",
+  "/static/app.js?v=agent-v28",
+  "/static/assistant.js?v=assistant-v11",
   "/static/icon.svg?v=agent-v9",
   "/manifest.webmanifest?v=agent-v9",
 ];
@@ -25,12 +27,14 @@ self.addEventListener("push", (event) => {
   try { payload = event.data?.json() || {}; } catch { /* Display a generic notification. */ }
   event.waitUntil(self.registration.showNotification("Jarvis", {
     body: payload.body || "Tienes un pendiente para revisar.",
-    tag: payload.tag || "jarvis-pending", icon: "/static/icon.svg", data: { url: "/organizer" },
+    tag: payload.tag || "jarvis-pending", icon: "/static/icon.svg", data: { url: payload.url },
   }));
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  event.waitUntil(self.clients.openWindow("/organizer"));
+  const url = event.notification.data?.url;
+  const allowed = ["/organizer#proHistory", "/organizer#conditionalReminders", "/organizer?brief=1", "/mail"];
+  event.waitUntil(self.clients.openWindow(allowed.includes(url) ? url : "/organizer"));
 });
 
 self.addEventListener("activate", (event) => {

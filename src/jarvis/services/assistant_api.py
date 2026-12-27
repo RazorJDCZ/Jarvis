@@ -261,6 +261,8 @@ def assistant_router(config, conversation, capabilities, effective_session_id, r
             raise HTTPException(503, "Capacidades desactivadas")
         session = effective_session_id(request, payload.session_id)
         await asyncio.to_thread(capabilities.outbox.acknowledge, session, payload.identifiers)
+        from jarvis.services.workflows import WORKFLOW_INBOX
+        await asyncio.to_thread(capabilities.outbox.acknowledge, WORKFLOW_INBOX, payload.identifiers)
         return {"acknowledged": True}
 
     @router.get("/briefing")

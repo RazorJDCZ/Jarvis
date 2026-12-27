@@ -22,8 +22,8 @@ android {
         applicationId = "com.juandi.jarvis"
         minSdk = 29
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.3.1"
+        versionCode = 8
+        versionName = "1.4.1"
         buildConfigField("String", "DEFAULT_JARVIS_URL", "\"${defaultUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
         resValue(
             "string",

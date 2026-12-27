@@ -21,6 +21,8 @@ from jarvis.services.mail_providers import PROVIDERS, MailError, MailProvider, c
 from jarvis.services.mail_store import MailStore
 from jarvis.text import strip_emojis
 
+_GMAIL_QUERY_VERSION = 1
+
 
 class Summary(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -101,9 +103,9 @@ class MailService:
                 name: bool(self.store.secret("client:" + name).get("client_id"))
                 for name in PROVIDERS
             },
-            "coverage": "Primera revisión: bandeja de entrada de los últimos 30 días, "
-            "en grupos pequeños para respetar los límites de Gmail. Después se revisan "
-            "los mensajes nuevos cada cinco minutos.",
+            "coverage": "Gmail: Principal y avisos bancarios para Gastos. La primera revisión "
+            "abarca los últimos 30 días en grupos pequeños. Después se revisan los mensajes "
+            "nuevos cada cinco minutos.",
         }
 
     @staticmethod
@@ -278,6 +280,29 @@ class MailService:
         self.next_sync = 0
         self.wake.set()
 
+    async def _clean_old_gmail_cache(self, account_id, provider):
+        snapshot = self.store.primary_cleanup_snapshot(account_id)
+        if snapshot is None:
+            return
+        primary_ids = set()
+        replacements = {}
+        if snapshot:
+            since = min(datetime.fromisoformat(row["received"]).timestamp() for row in snapshot)
+            primary_ids = await provider.gmail_primary_ids(since - 1)
+            current = self.store.current_gmail_messages(account_id)
+            threads = {row["thread_id"] for row in current if row["version"] not in primary_ids}
+            for row in snapshot:
+                thread = row["thread_id"]
+                if thread in threads and row["version"] in primary_ids:
+                    message = await provider.gmail_message(row["version"])
+                    if message and message["primary"] and message["thread_id"] == thread:
+                        replacements[thread] = message
+                        threads.remove(thread)
+                    else:
+                        primary_ids.discard(row["version"])
+            await asyncio.to_thread(self.store.backup_before_primary_cleanup)
+        self.store.finish_primary_cleanup(account_id, snapshot, primary_ids, replacements)
+
     async def sync(self):
         if self.lock.locked():
             return False
@@ -294,8 +319,12 @@ class MailService:
                         gmail_quota_units_per_minute=self.gmail_quota_units_per_minute,
                     )
                     if account["provider"] == "google":
+                        await self._clean_old_gmail_cache(account["id"], provider)
                         progress = self.store.sync_progress(account["id"])
-                        if progress and progress["started"] < started - 6 * 3600:
+                        if progress and (
+                            progress["started"] < started - 6 * 3600
+                            or progress["query_version"] != _GMAIL_QUERY_VERSION
+                        ):
                             self.store.clear_sync_progress(account["id"])
                             progress = None
                         if not progress:
@@ -315,21 +344,16 @@ class MailService:
                             self.gmail_batch_size,
                         )
                         for message in rows:
-                            for archived in message.get("_thread_messages", ()):
-                                archived["url"] = (
-                                    "https://mail.google.com/mail/?authuser="
-                                    + quote(account["email"], safe="")
-                                    + "#all/"
-                                    + quote(archived["thread_id"], safe="")
-                                )
-                                self.store.archive(account["id"], archived)
                             message["url"] = (
                                 "https://mail.google.com/mail/?authuser="
                                 + quote(account["email"], safe="")
                                 + "#all/"
                                 + quote(message["thread_id"], safe="")
                             )
-                            self.store.ingest(account["id"], message)
+                            if message["primary"]:
+                                self.store.ingest(account["id"], message)
+                            else:
+                                self.store.archive(account["id"], message)
                         if next_page:
                             self.store.save_sync_progress(
                                 account["id"],
@@ -337,6 +361,7 @@ class MailService:
                                 page_token=next_page,
                                 started=progress["started"],
                                 processed=progress["processed"] + len(rows),
+                                query_version=_GMAIL_QUERY_VERSION,
                             )
                             self.store.account_result(account["id"])
                             more_pages = True
@@ -445,15 +470,15 @@ class MailService:
         finally:
             self.generating_background = False
 
-    async def draft(self, identifier):
+    async def draft(self, identifier, *, expected_version=None):
         item = self.store.get(identifier)
         if not item:
             raise MailError("El correo ya no está disponible")
-        text = await self._generate(item, draft=True)
-        current = self.store.get(identifier)
-        if not current or current["version"] != item["version"]:
+        if expected_version is not None and item["version"] != expected_version:
             raise MailError("Llegó un mensaje nuevo; vuelve a pedir el borrador")
-        self.store.update(identifier, draft=text)
+        text = await self._generate(item, draft=True)
+        if not self.store.update(identifier, expected_version=item["version"], draft=text):
+            raise MailError("Llegó un mensaje nuevo; vuelve a pedir el borrador")
         return {"draft": text}
 
     @staticmethod

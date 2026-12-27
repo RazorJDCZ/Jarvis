@@ -7,12 +7,16 @@
   <script src="/static/mobile-shell.js?v=1"></script>
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="manifest" href="/manifest.webmanifest?v=agent-v9">
-  <link rel="stylesheet" href="/static/styles.css?v=agent-v15">
-  <link rel="stylesheet" href="/static/organizer.css?v=9">
-  <script src="/static/organizer.js?v=9" defer></script>
+  <link rel="prefetch" href="/" as="document">
+  <link rel="stylesheet" href="/static/styles.css?v=agent-v18">
+  <link rel="stylesheet" href="/static/organizer.css?v=16">
+  <script src="/static/organizer-web.js?v=2" defer></script>
+  <script src="/static/organizer.js?v=17" defer></script>
+  <script src="/static/day-assistant.js?v=1" defer></script>
 </head>
 <body class="organizer-view">
   <div class="ambient-grid" aria-hidden="true"></div><div class="atmosphere" aria-hidden="true"></div>
+  <canvas class="day-webbing" aria-hidden="true"></canvas>
   <div class="viewport-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
   <a class="day-skip" href="#dayMain">Ir a mi día</a>
   <header class="day-topbar">
@@ -31,45 +35,83 @@
   </header>
   <main class="day-main" id="dayMain">
     <div class="day-heading">
-      <div><p class="day-kicker">JARVIS / ORGANIZADOR PERSONAL</p><h1>Mi día<span>.</span></h1><p class="day-intro">Tus próximas fechas, pendientes e ideas. Todo en su lugar.</p></div>
+      <div class="day-heading-copy"><p class="day-kicker">JARVIS / ORGANIZADOR PERSONAL</p><h1>Mi día<span>.</span></h1><p class="day-intro">Tus próximas fechas, pendientes e ideas. Todo en su lugar.</p></div>
+      <div class="day-core" aria-hidden="true">
+        <span class="day-core-ring day-core-ring-a"></span><span class="day-core-ring day-core-ring-b"></span><span class="day-core-scan"></span>
+        <svg class="day-core-spider" viewBox="0 0 100 100"><path d="M40 38 25 25 9 30M38 46 20 43 6 52M39 55 21 64 10 77M42 62 31 78 27 92M60 38 75 25 91 30M62 46 80 43 94 52M61 55 79 64 90 77M58 62 69 78 73 92"/><path d="M50 19 60 31 57 45 63 58 50 81 37 58 43 45 40 31Z"/><circle cx="50" cy="32" r="5"/></svg>
+        <small>DAYLINK</small>
+      </div>
       <div class="day-date"><span id="dayDate">TU ESPACIO PERSONAL</span><small id="syncStatus">Consultando tu información…</small><button id="refresh" type="button" aria-label="Actualizar agenda"><span aria-hidden="true">↻</span> Actualizar</button></div>
     </div>
     <nav class="day-navigation" aria-label="Secciones de mi día">
-      <a href="#overview" class="selected">01 <span>Resumen</span></a><a href="#finances">02 <span>Finanzas</span></a><a href="#agenda">03 <span>Agenda</span></a><a href="#ideas">04 <span>Ideas</span></a><a href="#connections">05 <span>Conexiones</span></a>
+      <a href="#overview" class="selected"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span>Resumen</span></a>
+      <a href="#mailReview"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg><span>Correos</span></a>
+      <a href="#finances"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M15.5 8.8c-.7-.7-1.8-1.1-3.2-1.1-1.8 0-3 .8-3 2s1.1 1.7 3 2c1.9.3 3 .8 3 2s-1.2 2-3 2c-1.5 0-2.7-.5-3.5-1.3M12 5.5v13"/></svg><span>Finanzas</span></a>
+      <a href="#agenda"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16M8 14h3M8 17h6"/></svg><span>Agenda</span></a>
+      <a href="#ideas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M8.2 14.8A7 7 0 1 1 15.8 14.8C14.8 15.5 14.5 16 14.5 17h-5c0-1-.3-1.5-1.3-2.2Z"/></svg><span>Ideas</span></a>
+      <a href="#connections"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span>Conexiones</span></a>
     </nav>
     <p id="message" role="status" aria-live="polite"></p>
-    <div class="day-metrics" aria-label="Resumen de pendientes">
-      <a href="#agenda"><span>EN AGENDA</span><strong id="eventCount">—</strong><small>Próximos compromisos <i>↗</i></small></a>
-      <a href="#pendingPanel"><span>TAREAS</span><strong id="taskCount">—</strong><small>Lo que queda por hacer <i>↗</i></small></a>
-      <a href="#pendingPanel"><span>CORREOS</span><strong id="mailCount">—</strong><small>Pendientes de revisar <i>↗</i></small></a>
-      <a href="#finances"><span>GASTADO ESTE MES</span><strong id="spentTotal">—</strong><small id="spentCaption">Correos + registros manuales <i>↗</i></small></a>
-      <a href="#ideas"><span>IDEAS GUARDADAS</span><strong id="captureCount">—</strong><small>Para retomarlas después <i>↗</i></small></a>
+    <p id="sharedUnlock" class="day-help" hidden><a href="/?return_share=1">Desbloquear Jarvis para revisar la captura</a></p>
+    <section class="day-panel day-tools" data-mobile-view="overview">
+      <div class="day-panel-heading"><div><h2>Antes de salir</h2></div></div>
+      <div class="day-panel-body day-tool-actions">
+        <button id="openBrief" type="button" aria-haspopup="dialog">Ver resumen de hoy</button>
+        <button id="openReschedule" type="button" aria-haspopup="dialog">Reacomodar agenda</button>
+      </div>
+    </section>
+    <section class="day-panel day-focus" id="overview" data-mobile-view="overview">
+      <div class="day-panel-heading"><div><span class="day-index" aria-hidden="true">◇</span><h2>En foco</h2></div><div class="day-focus-shortcuts"><button type="button" data-inbox-tab="tasks" aria-haspopup="dialog">Bandeja</button><a href="#proHistory">Encargos Pro</a><a href="#conditionalReminders">Avisos</a></div></div>
+      <div class="day-panel-body" id="priorities"><p class="day-empty">Preparando tu resumen…</p></div>
+    </section>
+    <div class="day-metrics" data-mobile-view="overview" aria-label="Resumen de pendientes">
+      <a href="#agenda" data-glyph="◷"><span>EN AGENDA</span><strong id="eventCount">—</strong><small>Próximos compromisos <i>↗</i></small></a>
+      <button type="button" data-inbox-tab="tasks" data-glyph="✓" aria-haspopup="dialog"><span>TAREAS</span><strong id="taskCount">—</strong><small>Lo que queda por hacer <i>↗</i></small></button>
+      <a href="#mailReview" data-glyph="@"><span>CORREOS</span><strong id="mailCount">—</strong><small>Revisar correos <i>↗</i></small></a>
+      <a href="#finances" data-glyph="$"><span>GASTADO ESTE MES</span><strong id="spentTotal">—</strong><small id="spentCaption">Correos + registros manuales <i>↗</i></small></a>
+      <a href="#ideas" data-glyph="+"><span>IDEAS GUARDADAS</span><strong id="captureCount">—</strong><small>Para retomarlas después <i>↗</i></small></a>
     </div>
-    <div class="day-grid" id="overview">
-      <section class="day-panel day-focus">
-        <div class="day-panel-heading"><div><span class="day-index">01</span><h2>En foco</h2></div><span class="day-caption">TUS TRES PRIORIDADES</span></div>
-        <div class="day-panel-body" id="priorities"><p class="day-empty">Preparando tu resumen…</p></div>
-        <div class="day-panel-foot"><span class="day-dot"></span>Un paso a la vez. Empieza por lo importante.</div>
-      </section>
-      <section class="day-panel day-ideas" id="ideas">
-        <div class="day-panel-heading"><div><span class="day-index">02</span><h2>Captura rápida</h2></div><span class="day-caption">IDEAS / RECORDATORIOS</span></div>
+    <div class="day-grid">
+      <section class="day-panel day-mail-review" id="mailReview" data-mobile-view="mailReview" hidden>
+        <div class="day-panel-heading"><div><h2>Correos</h2></div><button type="button" id="mailReviewRefresh">Actualizar lista</button></div>
         <div class="day-panel-body">
-          <form id="capture"><label>Idea o pendiente<textarea name="text" required maxlength="2000" placeholder="¿Qué no quieres olvidar?"></textarea></label>
-            <label class="day-optional">Recordarme <small>Opcional · hora de este dispositivo</small><input name="due" type="datetime-local"></label>
-            <div class="day-actions"><button class="day-primary">Guardar</button><button type="button" id="dictate">Dictar</button><span class="day-form-note">Primero se guarda en tu dispositivo.</span></div>
-          </form>
-          <div id="captures" class="day-captures"></div>
+          <ul class="day-review-list" id="mailReviewList" aria-label="Correos por revisar"></ul>
+          <p id="mailReviewStatus" class="day-help" role="status"></p>
+          <div class="day-tool-actions">
+            <button type="button" id="mailReviewBack" hidden>Anterior</button>
+            <button type="button" id="mailReviewNext" hidden>Siguiente</button>
+          </div>
         </div>
       </section>
-      <section class="day-panel day-agenda" id="agenda">
-        <div class="day-panel-heading"><div><span class="day-index">03</span><h2>Agenda próxima</h2></div><span class="day-caption">APPA + GOOGLE CALENDAR</span></div>
-        <div class="day-panel-body" id="events"><p class="day-empty">Consultando tu agenda…</p></div>
+      <details class="day-panel" id="appaProjectsPanel" data-mobile-view="overview">
+        <summary><span><strong>Proyectos de Appa</strong></span><i>+</i></summary>
+        <div id="appaProjects" class="day-panel-body"></div>
+      </details>
+      <section class="day-panel day-workflow" id="proHistory" data-mobile-view="overview">
+        <div class="day-panel-heading"><div><span class="day-index" aria-hidden="true">↻</span><h2>Encargos Pro</h2></div><div class="day-focus-shortcuts"><button type="button" id="openDeliveries">Planes de entrega</button><button type="button" id="reloadProHistory">Actualizar</button></div></div>
+        <div class="day-panel-body" id="proHistoryItems"><p class="day-empty">Cargando encargos…</p></div>
       </section>
-      <section class="day-panel day-pending" id="pendingPanel">
-        <div class="day-panel-heading"><div><span class="day-index">04</span><h2>Tareas y correos</h2></div><a class="day-text-link" href="/mail">Ver correos ↗</a></div>
-        <div class="day-panel-body" id="pending"><p class="day-empty">Consultando pendientes…</p></div>
+      <section class="day-panel day-workflow" id="conditionalReminders" data-mobile-view="overview">
+        <div class="day-panel-heading"><div><span class="day-index" aria-hidden="true">◷</span><h2>Avísame cuando…</h2></div><button type="button" id="newCondition" aria-haspopup="dialog">Nuevo aviso</button></div>
+        <div class="day-panel-body" id="conditionItems"><p class="day-empty">Cargando avisos…</p></div>
       </section>
-      <section class="day-panel day-finance" id="finances">
+      <div class="day-planner">
+        <section class="day-panel day-ideas" id="ideas" data-mobile-view="ideas">
+          <div class="day-panel-heading"><div><span class="day-index">02</span><h2>Captura rápida</h2></div><span class="day-caption">IDEAS / RECORDATORIOS</span></div>
+          <div class="day-panel-body">
+            <form id="capture"><label>Idea o pendiente<textarea name="text" required maxlength="2000" placeholder="¿Qué no quieres olvidar?"></textarea></label>
+              <label class="day-optional">Recordarme <small>Opcional · hora de este dispositivo</small><input name="due" type="datetime-local"></label>
+              <div class="day-actions"><button class="day-primary">Guardar</button><button type="button" id="dictate">Dictar</button><span class="day-form-note">Primero se guarda en tu dispositivo.</span></div>
+            </form>
+            <div id="captures" class="day-captures"></div>
+          </div>
+        </section>
+        <section class="day-panel day-agenda" id="agenda" data-mobile-view="overview agenda">
+          <div class="day-panel-heading"><div><span class="day-index">03</span><h2>Agenda próxima</h2></div><span class="day-caption">APPA + GOOGLE CALENDAR</span></div>
+          <div class="day-panel-body" id="events" role="region" aria-label="Próximos eventos" tabindex="0"><p class="day-empty">Consultando tu agenda…</p></div>
+        </section>
+      </div>
+      <section class="day-panel day-finance" id="finances" data-mobile-view="finances">
         <div class="day-panel-heading"><div><span class="day-index">05</span><h2>Finanzas del mes</h2></div><span class="day-caption">CORREO + REGISTROS MANUALES</span></div>
         <div class="day-panel-body">
           <div class="finance-toolbar">
@@ -101,6 +143,7 @@
             <article><span>EFECTIVO</span><strong id="financeCash">$—</strong><small>Retiros detectados</small></article>
             <article><span>INGRESOS</span><strong id="financeIncome">$—</strong><small>Detectados y agregados manualmente</small></article>
           </div>
+          <button id="financeSummaryToggle" class="finance-summary-toggle" type="button" aria-expanded="false">Ver desglose completo <span aria-hidden="true">+</span></button>
           <div class="finance-layout">
             <section aria-labelledby="financeCategoriesTitle"><div class="finance-subheading"><h3 id="financeCategoriesTitle">Por categoría</h3><span id="financeReviewCount"></span></div><div id="financeCategories" class="finance-categories"></div></section>
             <section aria-labelledby="financeTransactionsTitle"><div class="finance-subheading"><h3 id="financeTransactionsTitle">Movimientos recientes</h3><span>EDITABLES</span></div><div id="financeTransactions" class="finance-transactions"></div></section>
@@ -120,19 +163,31 @@
           <p id="financeDisclaimer" class="finance-disclaimer"></p>
         </div>
       </section>
-      <section class="day-panel day-proposals">
+      <section class="day-panel day-proposals" data-mobile-view="agenda">
         <div class="day-panel-heading"><div><span class="day-index">06</span><h2>Fechas para revisar</h2></div><span class="day-caption">TÚ DECIDES QUÉ AGENDAR</span></div>
-        <div class="day-panel-body"><p class="day-help">Revisa las fechas que llegan por correo y las sesiones de estudio antes de guardarlas en Calendar. Los formularios usan la hora de Ecuador continental.</p><div id="proposals"></div></div>
+        <div class="day-panel-body"><p class="day-help">Revisa las fechas que llegan por correo y las sesiones de estudio antes de guardarlas en Calendar. Los formularios usan la hora de Ecuador continental.</p><div id="proposals"><p class="day-empty">Las propuestas se prepararán al llegar a esta sección…</p></div><div class="day-actions day-proposal-pagination"><span id="proposalsStatus" class="day-form-note">Carga progresiva activa</span><button id="proposalsMore" type="button" hidden>Ver más propuestas</button></div></div>
       </section>
     </div>
-    <details class="day-panel day-study">
+    <details class="day-panel day-study" data-mobile-view="agenda">
       <summary><span><span class="day-index">07</span><strong>Preparar estudio</strong></span><span class="day-caption">ENCUENTRA TIEMPO PARA AVANZAR <i>+</i></span></summary>
       <div class="day-panel-body"><p class="day-help">Organiza tu preparación antes de una entrega o examen, respetando tu agenda.</p>
         <form id="study" class="day-form-grid"><label class="day-wide">Materia o entrega<input name="title" required maxlength="200" placeholder="Por ejemplo: examen de cálculo"></label><label>Fecha límite<input name="deadline" type="date" required></label><label>Sesiones<input name="sessions" type="number" value="3" min="1" max="20"></label><label>Minutos por sesión<input name="minutes" type="number" value="45" min="15" max="180"></label><label>Desde las<input name="start_hour" type="number" value="16" min="0" max="22"></label><label>Hasta las<input name="end_hour" type="number" value="20" min="1" max="23"></label><div class="day-wide day-actions"><button class="day-primary">Proponer sesiones</button><p class="day-form-note">Lunes a viernes. Podrás revisar cada sesión antes de guardarla.</p></div></form>
       </div>
     </details>
-    <div class="day-section-title" id="connections"><div><p class="day-kicker">CONEXIONES Y PREFERENCIAS</p><h2>Tu asistente, a tu manera.</h2></div><span>Configura una vez. Ajusta cuando lo necesites.</span></div>
-    <div class="day-settings">
+    <div class="day-section-title" id="connections" data-mobile-view="connections"><div><p class="day-kicker">CONEXIONES Y PREFERENCIAS</p><h2>Tu asistente, a tu manera.</h2></div><span>Configura una vez. Ajusta cuando lo necesites.</span></div>
+    <div class="day-settings" data-mobile-view="connections">
+      <details class="day-panel" id="spotifyConnection">
+        <summary><span><span class="day-setting-icon" aria-hidden="true">♫</span><strong>Spotify</strong></span><i>+</i></summary>
+        <div class="day-panel-body">
+          <p id="spotifyStatus" role="status">Consultando conexión…</p>
+          <p class="day-help">Pide una canción, una playlist o un género por voz. Puedes elegir dónde suena con Spotify Connect.</p>
+          <div class="day-actions">
+            <button id="spotifyConnect" class="day-primary" hidden>Conectar Spotify</button>
+            <button id="spotifyDisconnect" hidden>Desconectar</button>
+            <button id="spotifyRefresh">Comprobar conexión</button>
+          </div>
+        </div>
+      </details>
       <details class="day-panel"><summary><span><span class="day-setting-icon" aria-hidden="true">◷</span><strong>Google Calendar</strong></span><i>+</i></summary><div class="day-panel-body"><p id="calendarStatus">Consultando conexión…</p><p class="day-help">Conecta tu agenda para reunir tus compromisos aquí.</p><div class="day-actions"><button id="connect" class="day-primary">Conectar Google Calendar</button><button id="disconnect">Desconectar</button></div><details class="day-instructions"><summary>Cómo preparar la conexión</summary><p>Habilita Google Calendar API en el mismo proyecto de Google Cloud del correo. Usaremos el cliente de escritorio configurado en <a href="/mail">Correos</a>. Calendar solicita permiso independiente para consultar tu agenda y administrar el calendario «Jarvis».</p></details></div></details>
       <details class="day-panel"><summary><span><span class="day-setting-icon" aria-hidden="true">⌁</span><strong>Avisos en este dispositivo</strong></span><i>+</i></summary><div class="day-panel-body"><p class="day-help">Recibe avisos aunque cierres la página. Jarvis y tu PC deben seguir encendidos y conectados. El aviso oculta el contenido de tus correos.</p><p class="day-help">En iPhone, añade primero Jarvis a la pantalla de inicio.</p><div class="day-actions"><button id="push" class="day-primary">Activar avisos</button><button id="pushTest">Enviar prueba</button><button id="pushOff">Desactivar</button></div><p id="pushStatus" role="status"></p></div></details>
       <details class="day-panel"><summary><span><span class="day-setting-icon" aria-hidden="true">◎</span><strong>Seguimiento de correos</strong></span><i>+</i></summary><div class="day-panel-body"><p class="day-help">Avisos para «Por responder» y «Esperando respuesta», respetando tu horario de silencio.</p><form id="followups"><label class="day-toggle">Activar seguimiento<input name="enabled" type="checkbox" checked></label><div class="day-form-grid"><label>Avisar tras estos días<input name="after_days" type="number" value="3" min="1" max="30"></label><label>Repetir cada tantas horas<input name="repeat_hours" type="number" value="24" min="24" max="720"></label></div><button>Guardar seguimiento</button></form></div></details>
@@ -140,4 +195,33 @@
     </div>
     <footer class="day-footer"><span>JARVIS / PERSONAL OPERATIONS</span><a href="/">← Volver al asistente</a><span>QUITO · UTC−5</span></footer>
   </main>
+  <dialog class="day-dialog" id="dayDecisionDialog" aria-labelledby="dayDecisionTitle">
+    <div class="day-dialog-heading"><h2 id="dayDecisionTitle"></h2><button type="button" id="closeDayDecision" aria-label="Cerrar">×</button></div>
+    <div class="day-dialog-content" id="dayDecisionContent"></div>
+    <p id="dayDecisionError" role="alert"></p>
+  </dialog>
+  <dialog class="day-dialog day-inbox" id="dayInbox" aria-labelledby="dayInboxTitle">
+    <div class="day-dialog-heading"><h2 id="dayInboxTitle">Bandeja</h2><button type="button" id="closeDayInbox" aria-label="Cerrar bandeja">×</button></div>
+    <div class="day-inbox-layout">
+      <div class="day-inbox-sidebar">
+        <div class="day-inbox-tabs" role="tablist" aria-label="Tipo de pendiente">
+          <button type="button" role="tab" id="inboxTasksTab" aria-controls="inboxListPane" aria-selected="true">Tareas <span id="inboxTaskCount"></span></button>
+          <button type="button" role="tab" id="inboxMailTab" aria-controls="inboxListPane" aria-selected="false" tabindex="-1">Correos <span id="inboxMailCount"></span></button>
+        </div>
+        <div id="inboxListPane" role="tabpanel" aria-labelledby="inboxTasksTab" class="day-inbox-list-pane">
+          <div id="inboxList"></div>
+          <button type="button" id="inboxMore" hidden>Cargar más</button>
+          <p class="day-help" id="inboxListStatus" role="status"></p>
+        </div>
+        <a href="/mail" class="day-inbox-mail-link" id="inboxMailLink" hidden>Gestionar correos ↗</a>
+      </div>
+      <section class="day-inbox-detail" id="inboxDetail" aria-labelledby="inboxDetailTitle">
+        <div class="day-inbox-detail-heading">
+          <button type="button" id="inboxBack" aria-label="Volver a la lista">←</button>
+          <h3 id="inboxDetailTitle" tabindex="-1">Detalle</h3>
+        </div>
+        <div class="day-inbox-detail-content" id="inboxDetailContent"></div>
+      </section>
+    </div>
+  </dialog>
 </body></html>

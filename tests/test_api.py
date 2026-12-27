@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -47,16 +48,21 @@ def test_health_and_ui_are_available() -> None:
     assert "CODEX // CHATGPT" in index.text
     assert "HYBRID PRIVATE" in index.text
     assert "agent-v9" in index.text
-    assert "styles.css?v=agent-v15" in index.text
-    assert "app.js?v=agent-v19" in index.text
-    assert "assistant.js?v=assistant-v8" in index.text
+    assert "styles.css?v=agent-v21" in index.text
+    assert "app.js?v=agent-v28" in index.text
+    assert 'id="notificationCenterDialog"' in index.text
+    assert 'id="notificationCenterButton"' in index.text
+    assert "assistant.js?v=assistant-v11" in index.text
     assert manifest.status_code == 200
     assert service_worker.status_code == 200
     assert "javascript" in service_worker.headers["content-type"]
-    assert "jarvis-assistant-interface-v32" in service_worker.text
+    assert "jarvis-assistant-interface-v52" in service_worker.text
     assert "client.navigate(client.url)" in service_worker.text
     assert app_script.status_code == 200
     assert "unlockNeuralAudioPlayback" in app_script.text
+    assert "renderNotificationCenter" in app_script.text
+    assert "include_acknowledged: true" in app_script.text
+    assert 'addMessage("system", title' not in app_script.text
     assert "window.jarvisMobileVoice" in app_script.text
     assert "for (const track of this.stream?.getTracks?.() || []) track.stop()" in app_script.text
     assert "if (document.hidden) {" in app_script.text
@@ -112,8 +118,14 @@ def test_feedback_is_saved_locally_without_external_service(tmp_path: Path) -> N
     assert row == ("trace-12345678", 1, "conversation")
 
 
-def test_deep_analysis_confirmation_round_trip_through_chat_api() -> None:
-    app = create_app(fallback_settings(information_verification_enabled=False))
+def test_deep_analysis_confirmation_round_trip_through_chat_api(tmp_path: Path) -> None:
+    settings = fallback_settings(project_root=tmp_path, information_verification_enabled=False)
+    settings.user_profile_path.parent.mkdir(parents=True, exist_ok=True)
+    settings.user_profile_path.write_text(
+        json.dumps({"degree": "Carrera de ejemplo", "goals": ["Aprender programación"]}),
+        encoding="utf-8",
+    )
+    app = create_app(settings)
     with TestClient(app) as client:
         offer = client.post(
             "/api/chat",
@@ -463,6 +475,111 @@ def test_voice_wake_mode_ignores_unaddressed_speech(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json()["accepted"] is False
     assert response.json()["response"] is None
+
+
+def test_ambient_voice_follows_up_and_closes_across_stream_and_turn_endpoints(tmp_path: Path):
+    app = create_app(fallback_settings(project_root=tmp_path))
+    app.state.transcriber.transcribe = AsyncMock(side_effect=[
+        ("Oye Jarvis, dime la hora", "es"),
+        ("Dime la fecha", "es"),
+        ("Gracias, eso es todo.", "es"),
+        ("Dime la hora", "es"),
+    ])
+    app.state.wake_detector.detects = AsyncMock(return_value=True)
+    with TestClient(app) as client:
+        def voice(path):
+            return client.post(path, data={
+                "session_id": "ambient-pc", "wake_mode": "true", "wake_fast": "true",
+            }, files={"audio": ("voice.wav", b"fixture", "audio/wav")})
+
+        opened = voice("/api/voice/utterance").json()
+        assert opened["accepted"] and opened["activated"]
+        assert opened["ambient_state"] == "conversation" and opened["ambient_seconds"] == 45
+        token = opened["ambient_token"]
+        playback = "/api/voice/ambient/playback"
+        assert not client.post(playback, json={"session_id": "other", "token": token}).json()["active"]
+        assert client.post(playback, json={"session_id": "ambient-pc", "token": token}).json()["active"]
+        follow_up = json.loads(voice("/api/voice/stream").text.splitlines()[-1])
+        assert follow_up["event"] == "done" and follow_up["accepted"] and not follow_up["activated"]
+        assert follow_up["response"]
+        assert app.state.wake_detector.detects.await_count == 1
+        ended = voice("/api/voice/utterance").json()
+        assert ended["ambient_state"] == "ended"
+        assert not client.post(playback, json={"session_id": "ambient-pc", "token": follow_up["ambient_token"]}).json()["active"]
+        assert not voice("/api/voice/utterance").json()["accepted"]
+        assert app.state.wake_detector.detects.await_count == 2
+
+
+def test_voice_close_invalidates_inflight_transcription_and_playback_request(tmp_path: Path):
+    app = create_app(fallback_settings(project_root=tmp_path))
+    gate = app.state.wake_gate
+    gate.evaluate("pc", "Jarvis", True)
+    token = gate.responded("pc")
+
+    async def late_transcription(_):
+        gate.invalidate("pc")  # The microphone was switched off while Whisper was running.
+        return "Jarvis, dime la hora", "es"
+
+    app.state.transcriber.transcribe = AsyncMock(side_effect=late_transcription)
+    with TestClient(app) as client:
+        late = client.post("/api/voice/utterance", data={"session_id": "pc", "wake_mode": "true"},
+                           files={"audio": ("voice.wav", b"fixture", "audio/wav")}).json()
+        assert not late["accepted"]
+        assert not client.post("/api/voice/ambient/playback", json={"session_id": "pc", "token": token}).json()["active"]
+        assert client.post("/api/voice/ambient/close", json={"session_id": "pc"}).json()["closed"]
+
+
+def test_ambient_interruption_can_close_conversation_without_repeating_name(tmp_path: Path):
+    app = create_app(fallback_settings(project_root=tmp_path))
+    gate = app.state.wake_gate
+    app.state.transcriber.transcribe = AsyncMock(side_effect=[
+        ("Deja de escuchar", "es"),
+        ("Jarvis, deja de escuchar.", "es"),
+    ])
+    with TestClient(app) as client:
+        def interrupt():
+            return client.post("/api/voice/interrupt", data={"session_id": "pc"},
+                               files={"audio": ("voice.wav", b"fixture", "audio/wav")}).json()
+
+        assert not interrupt()["interrupted"]
+        gate.evaluate("pc", "Jarvis, dime la hora", True)
+        token = gate.responded("pc")
+        result = interrupt()
+        assert result["ambient_ended"] and result["interrupted"]
+        assert not gate.is_armed("pc") and not gate.playback_finished("pc", token)
+
+
+def test_pro_location_and_requests_from_chat_and_voice(tmp_path: Path) -> None:
+    projects = tmp_path / "verano_2026"
+    project = projects / "Apuntes"
+    project.mkdir(parents=True)
+    core = tmp_path / "Jarvis"
+    core.mkdir()
+    app = create_app(Settings(
+        project_root=core, workspace_roots=str(projects), brain_mode="fallback",
+        safe_actions_enabled=True, action_model_planning=False,
+    ))
+    instruction = "Prepara una guía de Física"
+    app.state.transcriber.transcribe = AsyncMock(return_value=(instruction, "es"))
+    with TestClient(app) as client:
+        assert client.post("/api/pro/location", json={"project": ".."}).status_code == 400
+        location = client.post("/api/pro/location", json={"project": "Apuntes"})
+        assert location.json()["location"] == str(project)
+        missing = client.post("/api/chat", json={"message": instruction, "pro_project": ""})
+        assert "Configurar ubicación" in missing.json()["response"]
+        chat = client.post("/api/chat", json={
+            "message": instruction, "pro_project": "Apuntes", "session_id": "text",
+        })
+        voice = client.post("/api/voice/stream", data={
+            "session_id": "voice", "pro_mode": "true", "pro_project": "Apuntes",
+        }, files={"audio": ("voice.wav", b"mock", "audio/wav")})
+    done = next(event for event in map(json.loads, voice.text.splitlines()) if event["event"] == "done")
+    for action in (chat.json()["action"], done["action"]):
+        assert action["name"] == "dev.codex_task"
+        assert action["requires_confirmation"]
+        assert instruction in action["description"]
+        assert str(project) in action["description"]
+    assert not list(project.iterdir())
 
 
 @pytest.mark.parametrize(

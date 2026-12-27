@@ -217,6 +217,71 @@ async def test_oldest_session_is_evicted_at_limit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_truncated_history_is_disclosed_to_model_and_isolated_by_session():
+    brain = RecordingBrain()
+    service = ConversationService(
+        Settings(max_history_messages=2, memory_enabled=False), brain, RecordingActions(),
+        verifier=FixedVerifier(None),
+    )
+    await service.reply("one", "Hola")
+    assert "Se omitieron mensajes anteriores" not in brain.calls[-1][0]["content"]
+    await service.reply("one", "¿Qué te conté antes?")
+    assert "Se omitieron mensajes anteriores" in brain.calls[-1][0]["content"]
+    assert len(service._history["one"]) == 2
+
+    await service.reply("two", "Hola")
+    assert "Se omitieron mensajes anteriores" not in brain.calls[-1][0]["content"]
+    service.reset("one")
+    await service.reply("one", "Hola")
+    assert "Se omitieron mensajes anteriores" not in brain.calls[-1][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_eviction_discards_history_metadata_along_with_messages():
+    brain = RecordingBrain()
+    service = ConversationService(
+        Settings(max_history_messages=2, max_sessions=1, memory_enabled=False),
+        brain, RecordingActions(), verifier=FixedVerifier(None),
+    )
+    await service.reply("old", "primero")
+    await service.reply("old", "segundo")
+    assert service._truncated_history == {"old"}
+    await service.reply("new", "Hola")
+    assert service._truncated_history == set()
+    assert list(service._history) == ["new"]
+
+
+@pytest.mark.asyncio
+async def test_action_exchanges_also_disclose_truncation_on_next_model_turn():
+    brain = RecordingBrain()
+    actions = RecordingActions(ActionOutcome(ActionStatus.COMPLETED, "Resultado simulado"))
+    service = ConversationService(
+        Settings(max_history_messages=2, memory_enabled=False), brain, actions,
+        verifier=FixedVerifier(None),
+    )
+    await service.reply("one", "abre calculadora")
+    await service.reply("one", "abre bloc de notas")
+    assert brain.calls == []
+    actions.outcome = None
+    await service.reply("one", "Hola")
+    assert "Se omitieron mensajes anteriores" in brain.calls[-1][0]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["Hola", "Dile que sí", "Explícame una metáfora"])
+async def test_grounding_rules_reach_both_informal_and_general_model_turns(message):
+    brain = RecordingBrain()
+    service = ConversationService(
+        Settings(memory_enabled=False), brain, RecordingActions(), verifier=FixedVerifier(None),
+    )
+    await service.reply("one", message)
+    prompt = brain.calls[-1][0]["content"]
+    assert "EVIDENCIA Y ACLARACIONES PARA ESTA RESPUESTA" in prompt
+    assert "Una petición de comunicar algo a un tercero" in prompt
+    assert "Tus propias respuestas previas no prueban hechos" in prompt
+
+
+@pytest.mark.asyncio
 async def test_nonpositive_limits_are_safely_clamped() -> None:
     brain = RecordingBrain()
     service = ConversationService(
@@ -276,9 +341,9 @@ async def test_informal_conversation_uses_playful_but_non_hostile_personality() 
     await service.reply("personality", "qué tal")
 
     prompt = brain.calls[0][0]["content"]
-    assert "Sé juguetón, rápido de ingenio" in prompt
-    assert "sarcasmo ligero o humor seco" in prompt
-    assert "nunca debe ir contra Juan Diego" in prompt
+    assert "El humor es opcional" in prompt
+    assert "nunca sobre supuestos antecedentes de Juan Diego" in prompt
+    assert "sin añadir una pulla ni comparar con cómo le iba antes" in prompt
     assert "No uses emojis" in prompt
 
 

@@ -14,8 +14,8 @@ una lista creciente de frases exactas.
    texto generado por el modelo nunca se convierte en un hecho.
 5. Una meta que necesita observar y continuar se guarda con límites de rondas y acciones.
    `continúa`, `sigue` o `retoma` permite recuperarla tras reiniciar Jarvis.
-6. `gpt-5.6-luna` con razonamiento `high` resuelve conversación, planificación y el análisis
-   profundo que el usuario confirma explícitamente, evitando saltos automáticos a modelos mayores.
+6. El modelo Base configurado resuelve conversación, planificación y el análisis profundo que
+   el usuario confirme. Los encargos Pro usan una autorización y un modelo separados.
 
 ## Appa como estado personal
 

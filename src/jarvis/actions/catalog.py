@@ -32,6 +32,7 @@ from jarvis.actions.windows import (
 from jarvis.capabilities.suite import CapabilitySuite
 from jarvis.config import Settings
 from jarvis.providers.codex_app_server import CodexAppServerClient
+from jarvis.services.spotify import Spotify
 
 
 class ActionSecurityError(ValueError):
@@ -140,6 +141,7 @@ class ActionCatalog:
         ActionName.VOLUME_MUTE: ActionSpec(ActionRisk.LOW, "Cambiar el silencio del sistema"),
         ActionName.VOLUME_GET: ActionSpec(ActionRisk.LOW, "Consultar el volumen del sistema"),
         ActionName.MEDIA_PLAY_PAUSE: ActionSpec(ActionRisk.LOW, "Reproducir o pausar multimedia"),
+        ActionName.SPOTIFY_PLAY: ActionSpec(ActionRisk.LOW, "Reproducir música en Spotify"),
         ActionName.MEDIA_NEXT: ActionSpec(ActionRisk.LOW, "Pasar a la siguiente pista"),
         ActionName.MEDIA_PREVIOUS: ActionSpec(ActionRisk.LOW, "Volver a la pista anterior"),
         ActionName.MEDIA_STOP: ActionSpec(ActionRisk.LOW, "Detener la reproducción"),
@@ -289,7 +291,7 @@ class ActionCatalog:
             ActionRisk.MEDIUM, "Crear la estructura inicial de un proyecto autorizado"
         ),
         ActionName.DEV_CODEX_TASK: ActionSpec(
-            ActionRisk.HIGH, "Permitir que Codex programe dentro de un proyecto confirmado"
+            ActionRisk.HIGH, "Ejecutar un encargo en Jarvis Pro"
         ),
         ActionName.GAME_LIST: ActionSpec(
             ActionRisk.LOW, "Listar juegos detectados en bibliotecas autorizadas"
@@ -344,6 +346,10 @@ class ActionCatalog:
         self.windows = WindowController()
         self.apps = AppController(self.windows)
         self.audio = AudioController()
+        self.spotify = Spotify(
+            settings.spotify_client_id if settings else "", settings.port if settings else 8765,
+            data_dir,
+        )
         self.desktop = DesktopInputController()
         self.clipboard = ClipboardController()
         self.system = SystemInfoController()
@@ -574,6 +580,19 @@ class ActionCatalog:
                 description = f"Abrir la aplicación instalada {installed.name}"
             else:
                 args = {"app": app}
+        elif plan.name is ActionName.SPOTIFY_PLAY:
+            query = self._required_safe_string(args, "query", 150)
+            kind = self._required_safe_string(args, "kind", 12)
+            if kind not in {"auto", "track", "playlist", "genre"}:
+                raise ActionSecurityError("Indica si buscas una canción, playlist o género.")
+            artist = self._optional_string(args, "artist", 100) or ""
+            device = self._optional_string(args, "device", 100) or ""
+            args = {"query": query, "kind": kind, "artist": artist, "device": device}
+            description = f"Reproducir «{query}» en Spotify"
+            if artist:
+                description += f" de {artist}"
+            if device:
+                description += f" en {device}"
         elif plan.name is ActionName.BROWSER_OPEN:
             args = {
                 "url": self._safe_url(self._string(args, "url", 2_048)),
@@ -893,19 +912,30 @@ class ActionCatalog:
                 args["instruction"] = self._required_safe_string(
                     plan.arguments, "instruction", 12_000, allow_newlines=True
                 )
+                if self.capabilities is None:
+                    raise ActionSecurityError("Jarvis Pro no está disponible.")
+                try:
+                    project = self.capabilities.pro_project(args["workspace"], args["project"])
+                except ValueError as exc:
+                    raise ActionSecurityError(str(exc)) from exc
+                args["confirmed_project"] = str(project)
                 description = (
-                    "Permitir que Codex modifique el proyecto "
-                    + args["project"]
-                    + " para: "
-                    + args["instruction"][:300]
+                    f"Jarvis Pro puede editar {project}. Encargo: {args['instruction']}"
                 )
         elif plan.name is ActionName.GAME_LAUNCH:
             requested_game = self._string(args, "game", 200)
+            platform = str(args.get("platform", "")).strip().casefold()
+            if platform not in {"", "steam", "epic"}:
+                raise ActionSecurityError("El launcher indicado debe ser Steam o Epic.")
             if self.capabilities is None:
                 args = {"game": requested_game}
             else:
                 try:
-                    game_matches = self.capabilities.find_games(requested_game)
+                    game_matches = (
+                        self.capabilities.find_games(requested_game, platform=platform)
+                        if platform
+                        else self.capabilities.find_games(requested_game)
+                    )
                 except ValueError as exc:
                     raise ActionSecurityError(str(exc)) from None
                 if len(game_matches) != 1:
@@ -1038,6 +1068,8 @@ class ActionCatalog:
     ) -> ExecutionResult:
         name = action.name
         args = action.arguments
+        if name is ActionName.SPOTIFY_PLAY:
+            return await self.spotify.play(**args)
         if name is ActionName.APP_OPEN:
             return await asyncio.to_thread(
                 self.apps.open,

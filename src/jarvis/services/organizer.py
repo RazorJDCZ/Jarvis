@@ -201,10 +201,17 @@ class Organizer:
         self.finance = FinanceTracker(mail.store, self.store, owner_name)
         self.worker = None
         self.lock = asyncio.Lock()
+        self.appa_lock = asyncio.Lock()
+        self.appa_checked = -float("inf")
         self.push = None
         self.recovery = None
+        self.workflows = None
+        self.delivery = None
+        self.day_assistant = None
 
     async def start(self):
+        if self.workflows:
+            await asyncio.to_thread(self.workflows.start)
         if self.capabilities:
             try:
                 self.capabilities.connectors.require_appa()
@@ -225,9 +232,13 @@ class Organizer:
         while True:
             try:
                 await self.refresh()
+                if self.day_assistant:
+                    await asyncio.to_thread(self.day_assistant.track_changes)
                 self.store.delete("meta", "worker_error")
                 self.proposals()
                 await self.followups()
+                if self.workflows:
+                    await asyncio.to_thread(self.workflows.check)
                 if self.recovery:
                     await asyncio.to_thread(self.recovery.daily)
             except asyncio.CancelledError:
@@ -246,41 +257,56 @@ class Organizer:
             status = self.calendar.status()
             if force or time.time() - status["synced"] > 300:
                 await self.calendar.sync()
-            if self.capabilities:
-                try:
-                    connector = self.capabilities.connectors.require_appa()
-                    tasks, events = await asyncio.wait_for(
-                        asyncio.gather(
-                            connector.list_tasks("organizer"), connector.list_calendar()
-                        ),
-                        8,
-                    )
-                    self.store.put(
-                        "meta",
-                        "appa",
-                        {
-                            "tasks": [t.as_dict() for t in tasks],
-                            "events": [e.as_dict() for e in events],
-                            "synced": time.time(),
-                            "error": "",
-                        },
-                    )
-                except Exception:
-                    cached = self.store.get(
-                        "meta", "appa", {"tasks": [], "events": [], "synced": 0}
-                    )
-                    self.store.put(
-                        "meta",
-                        "appa",
-                        {**cached, "error": "Appa no está disponible; se muestra la última copia"},
-                    )
+            await self.refresh_appa(force=force)
 
-    def proposals(self):
-        for item in self.mail.store.list():
+    async def refresh_appa(self, *, force=False, watch=False):
+        if not self.capabilities:
+            return
+        async with self.appa_lock:
+            if watch and time.monotonic() - self.appa_checked < 3:
+                return
+            self.appa_checked = time.monotonic()
+            cached = self.store.get("meta", "appa", {"tasks": [], "events": [], "projects": [], "synced": 0})
+            try:
+                connector = self.capabilities.connectors.require_appa()
+                read_revision = getattr(connector, "revision", None)
+                async with asyncio.timeout(8):
+                    revision = await read_revision() if read_revision else None
+                    unchanged = revision is not None and revision == cached.get("revision") and not cached.get("error") and cached.get("includes_completed")
+                    if not force and (unchanged or (watch and revision is None)):
+                        return
+                    tasks, events, projects = await asyncio.gather(
+                        connector.list_tasks("organizer", include_completed=True), connector.list_calendar(), connector.list_projects(),
+                    )
+                    if revision is not None and revision != await read_revision():
+                        # The next check will retry the snapshot rather than publish mixed versions.
+                        self.appa_checked = -float("inf")
+                        return
+                updated = {
+                    "tasks": [item.as_dict() for item in tasks],
+                    "events": [item.as_dict() for item in events],
+                    "projects": [item.as_dict() for item in projects],
+                    "revision": revision, "synced": time.time(), "error": "", "includes_completed": True,
+                }
+            except Exception:
+                updated = {**cached, "error": "Appa no está disponible; se muestra la última copia"}
+            if any(updated.get(key) != cached.get(key) for key in ("tasks", "events", "projects", "revision", "error", "includes_completed")) or not cached.get("synced"):
+                self.store.put("meta", "appa", updated)
+
+    async def changes(self):
+        await self.refresh_appa(watch=True)
+        return {
+            "organizer": await asyncio.to_thread(self.store.revision),
+            "mail": await asyncio.to_thread(self.mail.store.revision),
+        }
+
+    def proposals(self, items=None):
+        existing = {proposal["id"]: proposal for proposal in self.store.list("proposal")}
+        for item in self.mail.store.list() if items is None else items:
             if not item["deadline"]:
                 continue
             key = "mail:" + item["id"]
-            old = self.store.get("proposal", key)
+            old = existing.get(key)
             if old and old["mail_version"] == item["version"]:
                 continue
             start, end, all_day, warning = date_suggestion(item["deadline"], item["received"])
@@ -312,26 +338,20 @@ class Organizer:
                 },
             )
         # Disconnected, resolved and snoozed mail stops suggesting actions.
-        result = []
-        for proposal in self.store.list("proposal"):
-            if proposal.get("mail_id"):
-                item = self.mail.store.get(proposal["mail_id"])
-                if (
-                    not item
-                    or item["version"] != proposal["mail_version"]
-                    or item["state"] == "resolved"
-                    or item["snoozed_until"] > time.time()
-                ):
-                    continue
-            if proposal["state"] == "review":
-                result.append(proposal)
-        return result
+        pending = [p for p in self.store.list("proposal") if p["state"] == "review"]
+        versions = self.mail.store.pending_versions() if any(p.get("mail_id") for p in pending) else {}
+        return [
+            p for p in pending
+            if not p.get("mail_id") or versions.get(p["mail_id"]) == p["mail_version"]
+        ]
 
-    async def publish(self, identifier, review):
+    async def publish(self, identifier, review, *, first_publish_only=False):
         async with self.lock:
             proposal = self.store.get("proposal", identifier)
             if not proposal or proposal["revision"] != review.revision:
                 raise MailError("La propuesta cambió; actualiza la vista")
+            if first_publish_only and proposal["state"] != "review":
+                raise MailError("La propuesta ya fue procesada. Actualiza Mi día.")
             if proposal.get("mail_id"):
                 item = self.mail.store.get(proposal["mail_id"])
                 if (
@@ -464,13 +484,17 @@ class Organizer:
             "range": {"start_at": start.isoformat(), "end_at": end.isoformat()},
         }
 
-    def today(self, session="default"):
+    def today(self, session="default", *, include_heavy: bool = True):
         session = inbox_session(session)
         now = datetime.now(TZ)
         appa = self.store.get("meta", "appa", {"tasks": [], "events": [], "synced": 0})
-        tasks = [{**t, "due_date": t.get("due")} for t in appa["tasks"] if not t.get("completed")]
-        tasks.sort(key=lambda t: (t.get("due_date") or "9999", t.get("priority") != "alta"))
+        tasks = self._pending_tasks(appa)
         mail = self.mail.store.list()
+        closed_mail_dates = {
+            proposal["mail_id"]: proposal["mail_version"]
+            for proposal in self.store.list("proposal")
+            if proposal.get("mail_id") and proposal["state"] != "review"
+        }
         events = []
         for e in self.events():
             try:
@@ -479,48 +503,85 @@ class Organizer:
             except (ValueError, KeyError):
                 continue
         events.sort(key=lambda e: moment(e["start_at"]))
-        priorities = [
+        mail_priorities = [
+            {
+                "title": item["subject"],
+                "reason": item["deadline"] or (
+                    "Respuesta pendiente" if item["state"] == "reply"
+                    else "Esperando respuesta" if item["state"] == "waiting"
+                    else "Correo con prioridad alta"
+                ),
+                "source": "Correo",
+                "mail_id": item["id"], "version": item["version"],
+                "can_schedule": bool(item["deadline"]) and closed_mail_dates.get(item["id"]) != item["version"],
+                "waiting": item["state"] == "waiting",
+                "draft": item["draft"],
+            }
+            for item in mail
+            if not item["focus_dismissed"] and (
+                item["deadline"] or item["state"] in {"reply", "waiting"} or item["priority"] == "high"
+            )
+        ]
+        mail_priorities.sort(key=lambda item: (not item["can_schedule"], item["waiting"]))
+        priorities = mail_priorities[:2] + [
             {
                 "title": t["title"],
                 "reason": "Tarea con fecha próxima" if t.get("due_date") else "Tarea pendiente",
                 "source": "Appa",
+                "task_id": t.get("id"),
             }
             for t in tasks[:2]
         ]
-        priorities += [
-            {
-                "title": m["subject"],
-                "reason": "Correo por responder"
-                if m["state"] == "reply"
-                else "Correo con prioridad sugerida alta",
-                "source": "Correo",
-            }
-            for m in mail
-            if m["state"] == "reply" or m["priority"] == "high"
-        ]
+        priorities += mail_priorities[2:]
         priorities += [
             {"title": e["title"], "reason": "Próximo compromiso", "source": e["source"]}
             for e in events
         ]
-        return {
+        result = {
             "date": now.date().isoformat(),
             "timezone": str(TZ),
             "priorities": priorities[:3],
             "tasks": tasks[:30],
+            "projects": appa.get("projects", []),
             "events": events[:100],
             "mail": mail[:20],
-            "proposals": self.proposals(),
+            "inbox_counts": {"tasks": len(tasks), "mail": len(mail)},
+            "mail_review_count": self.mail.store.review_count(),
+            # The desktop and mobile organizer request these sections lazily.  Keeping
+            # the keys in the lightweight response makes older clients degrade safely,
+            # while avoiding the two most expensive payloads during first paint.
+            "proposals": [],
             "calendar": self.calendar.status(),
             "appa": {k: appa.get(k) for k in ("synced", "error")},
             "captures": [
                 c
                 for c in self.store.list("capture")
-                if (session == "local:inbox" or c["session"] == session) and not c.get("done")
+                if (session == "local:inbox" or c["session"] == session) and not c.get("done") and not c.get("pending")
             ][:50],
             "followup_settings": self.followup_settings(),
-            "finance": self.finance.summary(),
+            "finance": None,
             "recovery": self.recovery.status() if self.recovery else {},
         }
+        if include_heavy:
+            result["proposals"] = self.proposals()
+            result["finance"] = self.finance.summary()
+        return result
+
+    @staticmethod
+    def _pending_tasks(appa):
+        tasks = [{**t, "due_date": t.get("due")} for t in appa["tasks"] if not t.get("completed")]
+        return sorted(tasks, key=lambda t: (t.get("due_date") or "9999", t.get("priority") != "alta"))
+
+    def inbox(self, tab, offset, limit):
+        appa = self.store.get("meta", "appa", {"tasks": []})
+        if tab == "tasks":
+            items = self._pending_tasks(appa)
+        else:
+            items = [
+                {key: item[key] for key in ("id", "subject", "sender", "state")}
+                for item in self.mail.store.list()
+            ]
+        return {"items": items[offset:offset + limit], "total": len(items), "error": appa.get("error", "") if tab == "tasks" else ""}
 
     def reliability_settings(self):
         stored = self.store.get("meta", "reliability_settings", {})
@@ -685,6 +746,8 @@ class Organizer:
         sessions = set(self.capabilities.outbox.sessions())
         if self.push:
             sessions.update(s["session"] for s in self.store.list("subscription"))
+        if self.day_assistant:
+            await self.day_assistant.notify_brief(now, {inbox_session(s) for s in sessions} | {"local:inbox"})
         for session in sessions:
             for event in self.events():
                 try:
@@ -750,7 +813,7 @@ class Organizer:
             if sessions:
                 self.store.put("throttle", key, time.time())
 
-    def study(self, request):
+    def study(self, request, *, persist=True):
         today = datetime.now(TZ)
         if not today.date() < request.deadline <= today.date() + timedelta(days=90):
             raise MailError("Elige una fecha entre mañana y los próximos 90 días")
@@ -797,7 +860,8 @@ class Organizer:
                             "warning": "Horario propuesto según la agenda disponible. "
                             "Revisa antes de guardar.",
                         }
-                        self.store.put("proposal", key, proposal)
+                        if persist:
+                            self.store.put("proposal", key, proposal)
                         slots.append(proposal)
                         break  # Spread sessions across days.
                     start += timedelta(minutes=15)

@@ -34,7 +34,9 @@ def prepare_speech_text(text: str) -> str:
     return clean.strip(" ,")
 
 
-def compress_speech_pauses(audio: bytes, max_pause_seconds: float = 0.10) -> bytes:
+def compress_speech_pauses(
+    audio: bytes, max_pause_seconds: float = 0.08, *, low_energy: bool = False
+) -> bytes:
     """Shorten long near-silent runs without changing pitch or spoken samples."""
 
     try:
@@ -58,6 +60,7 @@ def compress_speech_pauses(audio: bytes, max_pause_seconds: float = 0.10) -> byt
     # silence makes the audible pause match the configured cap without clipping speech.
     threshold = max(120, min(650, int(peak * 0.018)))
     maximum = max(1, int(params.framerate * max_pause_seconds))
+    exact_limit = min(maximum, int(params.framerate * 0.08)) if low_energy else maximum
     ranges = []
     start = None
     for frame in range(frame_count):
@@ -66,22 +69,41 @@ def compress_speech_pauses(audio: bytes, max_pause_seconds: float = 0.10) -> byt
         if silent and start is None:
             start = frame
         elif not silent and start is not None:
-            ranges.append((start, frame))
+            ranges.append((start, frame, exact_limit))
             start = None
     if start is not None:
-        ranges.append((start, frame_count))
-    long_ranges = [(start, end) for start, end in ranges if end - start > maximum]
-    if not long_ranges:
+        ranges.append((start, frame_count, exact_limit))
+    if low_energy and peak > 1000:
+        # Local voices sometimes leave a soft tail spread across an otherwise silent pause.
+        # Only inspect long stretches of quiet 10 ms frames to preserve natural short pauses.
+        hop = max(1, params.framerate // 100)
+        rms_limit = max(90, min(220, int(peak * 0.009)))
+        start = None
+        for frame in range(0, frame_count, hop):
+            end = min(frame + hop, frame_count)
+            segment = samples[frame * channels : end * channels]
+            quiet = sum(value * value for value in segment) <= len(segment) * rms_limit**2
+            if quiet and start is None:
+                start = frame
+            elif not quiet and start is not None:
+                if frame - start > maximum:
+                    ranges.append((start, frame, maximum))
+                start = None
+        if start is not None and frame_count - start > maximum:
+            ranges.append((start, frame_count, maximum))
+
+    cuts: list[tuple[int, int]] = []
+    for start, end, keep in ranges:
+        if end - start > keep:
+            cuts.append((start + keep // 2, end - (keep - keep // 2)))
+    if not cuts:
         return audio
     output = array("h")
     cursor = 0
-    for start, end in long_ranges:
-        output.extend(samples[cursor * channels : start * channels])
-        keep_before = maximum // 2
-        keep_after = maximum - keep_before
-        output.extend(samples[start * channels : (start + keep_before) * channels])
-        output.extend(samples[(end - keep_after) * channels : end * channels])
-        cursor = end
+    for start, end in sorted(cuts):
+        if start > cursor:
+            output.extend(samples[cursor * channels : start * channels])
+        cursor = max(cursor, end)
     output.extend(samples[cursor * channels :])
     if sys.byteorder != "little":
         output.byteswap()
@@ -261,7 +283,8 @@ class PiperTTS:
             raise RuntimeError("No hay texto pronunciable")
         task = asyncio.create_task(self._synthesize(clean_text))
         try:
-            return compress_speech_pauses(await asyncio.shield(task))
+            audio = await asyncio.shield(task)
+            return await asyncio.to_thread(compress_speech_pauses, audio, 0.5, low_energy=True)
         except asyncio.CancelledError:
             await task
             raise

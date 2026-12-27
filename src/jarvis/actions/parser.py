@@ -97,6 +97,8 @@ class DeterministicActionParser:
         "minimizar": "minimiza",
         "restaurar": "restaura",
         "revisar": "revisa",
+        "reproducir": "reproduce",
+        "reproducirme": "reproduce",
         "verificar": "verifica",
         "analizar": "analiza",
         "observar": "observa",
@@ -693,6 +695,8 @@ class DeterministicActionParser:
             return False
         if command.startswith(self._ACTION_PREFIXES):
             return True
+        if self._spotify_request(command):
+            return True
         if self._NATURAL_GOAL.search(command):
             return True
         if self._embedded_direct_command(text) or self._natural_search(text):
@@ -842,15 +846,22 @@ class DeterministicActionParser:
         command = normalize_request(text)
         if cls._is_meta_request(command):
             return command
-        command = re.sub(r"[,;:]?\s+por favor$", "", command).strip()
+        command = re.sub(r"[,;:]?\s+(?:por favor|porfa)$", "", command).strip()
         command = re.sub(r"^por favor[,;:]?\s+", "", command).strip()
         # Whisper occasionally joins a short command with its article ("dime el" ->
         # "dimel"). Correct only bounded imperative prefixes so free conversation remains
         # untouched.
         command = re.sub(r"^dimel\s+", "dime el ", command)
+        command = re.sub(
+            r"^(?:oye[,\s]+)?(?:lo que si te queria decir[,\s]+)?[¿¡]?"
+            r"(?:sera que )?(?:(?:me )?(?:puedes|podrias) )?"
+            r"(?:dar(?:me)?|dame) abriendo\s+",
+            "abre ",
+            command,
+        )
         command = cls._COURTESY_PREFIX.sub("", command)
         colloquial_prefixes = (
-            (r"^dame abriendo\s+", "abre "),
+            (r"^(?:me pones|me das poniendo|(?:dar(?:me)?|dame) poniendo)\s+", "pon "),
             (r"^me abres\s+", "abre "),
             (r"^me dejes abiert[oa]\s+(?:la |el )?", "abre "),
             (r"^me dejes (?:la |el )?(.+?) abiert[oa]$", r"abre \1"),
@@ -870,6 +881,63 @@ class DeterministicActionParser:
             if command.startswith(source_verb + " "):
                 return imperative + command[len(source_verb) :]
         return command
+
+    @staticmethod
+    def _spotify_request(command: str) -> dict[str, str] | None:
+        match = re.fullmatch(r"(reproduce|pon) (.+)", command)
+        if not match:
+            return None
+        verb, target = match.groups()
+        target = target.removesuffix(" en spotify").strip()
+        device = ""
+        named_device = re.search(
+            r" (?:en el dispositivo (?P<label>.+)|"
+            r"en (?:(?:mi|el|la) )?(?P<common>"
+            r"(?:pixel|pc|computadora|celular|parlante|televisor|altavoz)\b.*))$",
+            target,
+        )
+        if named_device:
+            device = named_device["label"] or named_device["common"]
+            target = target[:named_device.start()].removesuffix(" en spotify")
+        kind = "auto"
+        if playlist := re.fullmatch(r"(?:mi |la )?(?:playlist|lista de reproduccion) (.+)", target):
+            target = playlist[1]
+            kind = "playlist"
+        elif song := re.fullmatch(r"(?:la )?(?:cancion|tema) (.+)", target):
+            target = song[1]
+            kind = "track"
+        else:
+            genre = re.sub(r"^(?:un poco de |un |una |algo de |musica )", "", target)
+            if genre in {
+                "salsa", "bachata", "merengue", "cumbia", "reggaeton", "regueton", "rock",
+                "jazz", "pop", "hip hop", "clasica", "electronica", "vallenato",
+            }:
+                target = "reggaeton" if genre == "regueton" else genre
+                kind = "genre"
+            elif verb == "pon" and " en spotify" not in command and not device:
+                if not re.fullmatch(r".+ de .+", target) or target.startswith((
+                    "el ", "la ", "un ", "una ", "esto ", "eso ", "lo ", "mis ",
+                    "musica ", "temporizador ", "alarma ", "volumen ",
+                )):
+                    return None
+        if kind == "auto" and (
+            target in {"musica", "spotify", "audio", "pausa", "o pausa"}
+            or target.startswith(("el video ", "video ", "la grabacion ", "el archivo "))
+        ):
+            return None
+        artist = ""
+        if kind in {"auto", "track"}:
+            song, separator, author = target.rpartition(" de ")
+            if separator and song and author:
+                target, artist, kind = song, author, "track"
+        elif kind == "playlist":
+            playlist_name, separator, owner = target.rpartition(" de la cuenta ")
+            if separator and playlist_name and owner:
+                target, artist = playlist_name, owner
+        target = target.strip(' "«»“”')
+        if not target:
+            return None
+        return {"query": target, "kind": kind, "artist": artist, "device": device}
 
     @classmethod
     def _is_open_window_inventory_request(cls, command: str) -> bool:
@@ -943,6 +1011,20 @@ class DeterministicActionParser:
         ):
             return BlockedIntent(
                 "Esa operación está bloqueada porque puede causar pérdida de datos o dinero."
+            )
+
+        pro_task = re.fullmatch(
+            r"\s*(?:(?:oye|hey)\s+)?(?:jarvis[,\s:]+)?"
+            r"(?:modo pro|activa (?:el )?modo pro) en (?:el )?proyecto ([^:\r\n]+):\s*(.+?)\s*",
+            text,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if pro_task:
+            return self._plan(
+                ActionName.DEV_CODEX_TASK,
+                workspace="verano_2026",
+                project=pro_task.group(1).strip(),
+                instruction=pro_task.group(2).strip(),
             )
 
         if re.fullmatch(
@@ -1291,6 +1373,20 @@ class DeterministicActionParser:
                 project=dev_codex.group(2),
                 instruction=dev_codex.group(1),
             )
+        project_work = re.fullmatch(
+            r"\s*(?:(?:oye|hey)\s+)?(?:jarvis[,\s:]+)?"
+            r"((?:crea|escribe|redacta|prepara|genera|agrega|modifica|implementa|programa|"
+            r"corrige|avanza(?: con)?) .+?) (?:en|dentro de) (?:el )?proyecto (.+?)\s*[.!?]?\s*",
+            text,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if project_work:
+            return self._plan(
+                ActionName.DEV_CODEX_TASK,
+                workspace="verano_2026",
+                project=project_work.group(2).strip(),
+                instruction=project_work.group(1).strip(),
+            )
         dev_inspect = re.fullmatch(
             r"(?:lee|revisa|inspecciona) (?:el archivo )?(.+?) "
             r"(?:del|en el) (?:proyecto|workspace) (.+)",
@@ -1325,14 +1421,23 @@ class DeterministicActionParser:
             command,
         ):
             return self._plan(ActionName.GAME_LIST)
+        has_following_request = any(
+            part.startswith(self._ACTION_PREFIXES)
+            or re.match(r"^(?:dime|decirme|cuentame|contarme|juega)\b", part)
+            for part in self.workflow_parts(command)[1:]
+        )
         game_launch = re.fullmatch(
-            r"(?:abre|inicia|lanza|juega) (?:el juego )?(.+)",
+            r"(?P<verb>abre|inicia|lanza|juega) (?P<explicit>el juego )?"
+            r"(?P<title>.+?)(?: desde (?P<platform>steam|epic))?",
             command,
         )
-        if game_launch and any(
-            marker in command for marker in ("el juego", "juega ", " desde steam", " desde epic")
+        if game_launch and not has_following_request and any(
+            (game_launch["explicit"], game_launch["verb"] == "juega", game_launch["platform"])
         ):
-            return self._plan(ActionName.GAME_LAUNCH, game=game_launch.group(1))
+            arguments = {"game": game_launch["title"]}
+            if game_launch["platform"]:
+                arguments["platform"] = game_launch["platform"]
+            return self._plan(ActionName.GAME_LAUNCH, **arguments)
 
         if command in {
             "cual es el monitor 1 y cual es el monitor 2",
@@ -1740,7 +1845,7 @@ class DeterministicActionParser:
             r"(?:abre|inicia|lanza|ejecuta) (?:la |el )?(.+?)(?: por favor)?",
             command,
         )
-        if app:
+        if app and not has_following_request:
             target = app.group(1).strip()
             return self._plan(ActionName.APP_OPEN, app=self._APPS.get(target, target))
 
@@ -1778,6 +1883,8 @@ class DeterministicActionParser:
             return self._plan(ActionName.MEDIA_PREVIOUS)
         if command in {"deten la musica", "deten la reproduccion", "stop"}:
             return self._plan(ActionName.MEDIA_STOP)
+        if not has_following_request and (spotify := self._spotify_request(command)):
+            return self._plan(ActionName.SPOTIFY_PLAY, **spotify)
 
         if command in {
             "lista las ventanas",

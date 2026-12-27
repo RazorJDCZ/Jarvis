@@ -153,11 +153,13 @@ def create_capability_router(
         request: Request,
         session_id: str = "default",
         consume: bool = False,
+        include_acknowledged: bool = False,
     ):
         return {
             "notifications": suite.notifications(
                 session(request, session_id),
                 consume=consume,
+                include_acknowledged=include_acknowledged,
             )
         }
 

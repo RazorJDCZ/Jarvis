@@ -11,7 +11,8 @@
     <script src="/static/mobile-shell.js?v=1"></script>
     <link rel="manifest" href="/manifest.webmanifest?v=agent-v9" />
     <link rel="icon" href="/static/icon.svg?v=agent-v9" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=agent-v15" />
+    <link rel="prefetch" href="/organizer" as="document" />
+    <link rel="stylesheet" href="/static/styles.css?v=agent-v21" />
     <title>JARVIS // Neural Interface</title>
   </head>
   <body data-state="standby">
@@ -178,6 +179,23 @@
 
         <canvas id="waveform" aria-hidden="true"></canvas>
 
+        <div class="pro-controls">
+          <button id="proTaskButton" class="control-button pro-mode-button" type="button" aria-pressed="false">
+            <svg class="pro-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 7v10l-9 5-9-5V7Z"/><path d="m13 6-5 7h4l-1 5 5-7h-4Z"/></svg>
+            <span><strong>MODO PRO</strong><small id="proModeHint">Activar Terra</small></span>
+            <i aria-hidden="true"></i>
+          </button>
+          <button id="proLocationButton" class="control-button pro-location-button" type="button" aria-haspopup="dialog" hidden>
+            <svg class="pro-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5h6l2 3h10v11H3Z"/><path d="M8 14h8m-4-4v8"/></svg>
+            <span><strong>Configurar ubicación de archivos</strong><small id="proLocationHint">Elige la carpeta de trabajo</small></span>
+          </button>
+          <button id="stopProButton" class="control-button" type="button" hidden>Detener encargo</button>
+          <button id="desktopProHelp" class="control-button pro-location-button" type="button" hidden>
+            <svg class="pro-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H3zM8 21h8m-4-4v4"/></svg>
+            <span><strong>Control visual de escritorio</strong><small>Autorizar una ventana desde el chat</small></span>
+          </button>
+          <span id="proStatus" role="status" hidden>Jarvis Pro está trabajando</span>
+        </div>
         <div class="voice-controls">
           <button class="control-button" id="handsFreeButton" type="button" aria-pressed="false">
             <span class="control-icon">◉</span>
@@ -198,6 +216,18 @@
         <div class="panel-heading">
           <div><small>02</small><span>NEURAL DIALOGUE</span></div>
           <div class="panel-heading-tools">
+            <button
+              class="notification-center-button"
+              id="notificationCenterButton"
+              type="button"
+              aria-label="Abrir notificaciones"
+              aria-haspopup="dialog"
+              aria-controls="notificationCenterDialog"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
+              <span>AVISOS</span>
+              <strong id="notificationCount" hidden>0</strong>
+            </button>
             <button class="deck-open-button" id="controlDeckCompactButton" type="button">
               CONTROL DECK
             </button>
@@ -536,6 +566,29 @@
       </div>
     </dialog>
 
+    <dialog class="remote-dialog notification-center-dialog" id="notificationCenterDialog">
+      <div class="remote-dialog-shell notification-center-shell">
+        <div class="remote-dialog-heading notification-center-heading">
+          <div>
+            <small>PRIVATE SIGNAL VAULT // 24H</small>
+            <h2>Notificaciones</h2>
+          </div>
+          <button id="closeNotificationCenterButton" type="button" aria-label="Cerrar">×</button>
+        </div>
+        <div class="notification-center-summary">
+          <span id="notificationCenterStatus">SIN AVISOS NUEVOS</span>
+          <p>Recordatorios, agenda y alertas del sistema se conservan durante 24 horas.</p>
+        </div>
+        <div class="notification-list" id="notificationList" aria-live="polite">
+          <div class="notification-empty">
+            <span aria-hidden="true">◇</span>
+            <strong>Todo está en calma</strong>
+            <p>Los nuevos avisos aparecerán aquí sin interrumpir el chat.</p>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
     <section class="remote-gate" id="remoteGate" hidden aria-labelledby="remoteGateTitle">
       <div class="remote-gate-card">
         <span class="remote-gate-orbit" aria-hidden="true"></span>
@@ -597,8 +650,23 @@
       </div>
     </section>
 
+    <dialog id="proTaskDialog" class="remote-dialog" aria-labelledby="proTaskTitle">
+      <form id="proTaskForm" class="remote-dialog-shell">
+        <div class="remote-dialog-heading">
+          <h2 id="proTaskTitle">Configurar ubicación de archivos</h2>
+          <button id="closeProTaskButton" type="button" aria-label="Cerrar">×</button>
+        </div>
+        <div class="remote-dialog-body pro-form">
+          <label>Carpeta dentro de D:\Verano_2026
+            <input name="project" placeholder="Por ejemplo, Apuntes" maxlength="300" required>
+          </label>
+          <p id="proLocationError" role="alert"></p>
+          <button class="primary-remote-button" type="submit">Guardar ubicación</button>
+        </div>
+      </form>
+    </dialog>
     <div class="toast" id="toast" role="status"></div>
-    <script src="/static/app.js?v=agent-v19" defer></script>
-    <script src="/static/assistant.js?v=assistant-v8" defer></script>
+    <script src="/static/app.js?v=agent-v28" defer></script>
+    <script src="/static/assistant.js?v=assistant-v11" defer></script>
   </body>
 </html>

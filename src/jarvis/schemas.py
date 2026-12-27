@@ -25,6 +25,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=8_000)
     session_id: str = Field(default="default", min_length=1, max_length=128)
     attachment_ids: list[str] = Field(default_factory=list, max_length=4)
+    pro_project: str | None = Field(default=None, max_length=300)
 
     @field_validator("message")
     @classmethod
@@ -57,6 +58,10 @@ class ChatResponse(BaseModel):
     provider: str
     action: ActionInfo | None = None
     trace_id: str | None = None
+
+
+class ProLocationRequest(BaseModel):
+    project: str = Field(min_length=1, max_length=300)
 
 
 class FeedbackRequest(BaseModel):
@@ -106,6 +111,10 @@ class RemoteStopRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
 
 
+class AmbientPlaybackRequest(RemoteStopRequest):
+    token: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class RemoteSessionRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
 
@@ -129,6 +138,9 @@ class VoiceResponse(BaseModel):
     accepted: bool = False
     activated: bool = False
     needs_command: bool = False
+    ambient_state: Literal["standby", "conversation", "ended"] | None = None
+    ambient_seconds: int = 0
+    ambient_token: str = ""
     response: str | None = None
     provider: str | None = None
     action: ActionInfo | None = None
@@ -138,6 +150,7 @@ class InterruptResponse(BaseModel):
     transcript: str
     language: str
     interrupted: bool
+    ambient_ended: bool = False
 
 
 class ProviderStatus(BaseModel):

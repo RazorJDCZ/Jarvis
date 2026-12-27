@@ -1,7 +1,7 @@
 # Correos Pendientes: Gmail, universidad y Appa
 
 Jarvis descarga mensajes mediante Gmail API y Microsoft Graph, prepara resúmenes con
-`gpt-5.6-luna` mediante la sesión de Codex y guarda el resultado en `.data/mail.sqlite3`. La
+el modelo Base configurado mediante la sesión de Codex y guarda el resultado en `.data/mail.sqlite3`. La
 sección **Correos Pendientes** de Appa consulta
 ese registro local. La configuración se abre desde **Conectar o administrar cuentas** en Appa,
 o desde [Correos de Jarvis](http://127.0.0.1:8765/mail), en la PC.
@@ -68,7 +68,7 @@ y [permisos delegados](https://learn.microsoft.com/en-us/graph/permissions-refer
   que todas las palabras coincidan. Expande temas comunes, pondera prioridad y recencia, y permite
   pedir “más recientes” o “más importantes”. No vuelve a descargar el buzón ni añade todo el correo
   al contexto de Codex.
-- **Preparar borrador** usa `gpt-5.6-luna`. Puedes editarlo, guardarlo y copiarlo.
+- **Preparar borrador** usa el modelo Base configurado. Puedes editarlo, guardarlo y copiarlo.
 - **Revisar y autorizar envío** está disponible solo para Gmail. Appa muestra cuenta,
   destinatario y texto completo, liga una autorización de dos minutos al correo, versión y texto
   exactos, y exige un segundo clic en **Enviar ahora**. Cambiar el texto, recibir otro mensaje o
@@ -79,17 +79,18 @@ y [permisos delegados](https://learn.microsoft.com/en-us/graph/permissions-refer
 - Puedes decir o escribir **«Resume mis correos pendientes»** o **«¿Qué correos tengo pendientes?»**.
   El resumen diario de Jarvis también incorpora los correos conectados.
 
-La primera revisión incluye la bandeja de entrada de los últimos 30 días. Gmail se descarga en
-grupos de 20 conversaciones, a un ritmo aproximado de una conversación por segundo y con una
-pausa entre grupos. El token de página y el avance se guardan en SQLite, de modo que un reinicio
-continúa el recorrido en vez de comenzar de nuevo. Si Gmail devuelve un límite temporal, Jarvis
-aplica espera exponencial y conserva el avance. Los errores de cuota se distinguen de los errores
-reales de autorización.
+La primera revisión de Gmail incluye los mensajes de Principal de los últimos 30 días. Los avisos
+de los remitentes bancarios compatibles también se importan para Gastos y solo aparecen en la
+lista de correos cuando pertenecen a Principal. Gmail se descarga en grupos de 20 mensajes, con
+una pausa entre grupos. SQLite guarda el avance para reanudar la sincronización después de un
+reinicio. Si Gmail limita las consultas, Jarvis aplica una espera progresiva.
 
 Después se revisan mensajes nuevos cada cinco minutos, con cinco minutos de solapamiento para
 evitar huecos. La vista muestra hasta 500 conversaciones.
-Se guarda el último mensaje recibido de cada conversación, no un archivo completo del buzón.
-En Gmail, los mensajes enviados y los borradores propios no reabren el pendiente.
+La lista muestra el último mensaje elegible de cada conversación. Gastos consulta los avisos
+guardados individualmente. Al actualizar Jarvis, la primera sincronización válida comprueba la
+categoría del historial local y retira los mensajes que quedaron fuera de Principal, conservando
+los avisos bancarios. Esta limpieza se realiza en la base local de Jarvis.
 Los adjuntos y recursos remotos de HTML no se descargan. Archivar o borrar un correo en el
 proveedor no elimina automáticamente un pendiente de Appa: márcalo resuelto cuando corresponda.
 

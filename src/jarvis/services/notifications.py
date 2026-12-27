@@ -10,6 +10,8 @@ from pathlib import Path
 class NotificationStore:
     """Durable outbox with idempotent publication and explicit delivery acknowledgement."""
 
+    RETENTION_SECONDS = 24 * 60 * 60
+
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,6 +57,8 @@ class NotificationStore:
     def has_event(self, session: str, event_id: str) -> bool:
         db = self.connect()
         try:
+            with db:
+                self._purge(db)
             return any(
                 json.loads(r[0]).get("id") == event_id
                 for r in db.execute("SELECT payload FROM notifications WHERE session=?", (session,))
@@ -64,6 +68,12 @@ class NotificationStore:
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=3)
+
+    def _purge(self, db: sqlite3.Connection) -> None:
+        db.execute(
+            "DELETE FROM notifications WHERE created < ?",
+            (time.time() - self.RETENTION_SECONDS,),
+        )
 
     def publish(self, session: str, payload: dict) -> dict:
         key = f"{session}:{payload.get('event')}:{payload.get('id')}:{payload.get('due_at')}"
@@ -76,9 +86,7 @@ class NotificationStore:
                     "INSERT OR IGNORE INTO notifications VALUES (?, ?, ?, ?, 0)",
                     (identifier, session, json.dumps(item), time.time()),
                 )
-                db.execute(
-                    "DELETE FROM notifications WHERE created < ?", (time.time() - 30 * 86400,)
-                )
+                self._purge(db)
         finally:
             db.close()
         return item
@@ -86,12 +94,31 @@ class NotificationStore:
     def pending(self, session: str, *, after: float = 0, offset: int = 0) -> list[dict]:
         db = self.connect()
         try:
+            with db:
+                self._purge(db)
             return [
                 json.loads(row[0])
                 for row in db.execute(
                     "SELECT payload FROM notifications WHERE session=? AND acknowledged=0 "
                     "AND created>=? ORDER BY created,id LIMIT 100 OFFSET ?",
-                    (session, after, offset),
+                    (session, max(after, time.time() - self.RETENTION_SECONDS), offset),
+                )
+            ]
+        finally:
+            db.close()
+
+    def recent(self, session: str) -> list[dict]:
+        """Return delivered and pending notices that are still inside the 24-hour center."""
+        db = self.connect()
+        try:
+            with db:
+                self._purge(db)
+            return [
+                {**json.loads(payload), "acknowledged": bool(acknowledged)}
+                for payload, acknowledged in db.execute(
+                    "SELECT payload, acknowledged FROM notifications WHERE session=? "
+                    "ORDER BY created DESC,id DESC LIMIT 100",
+                    (session,),
                 )
             ]
         finally:

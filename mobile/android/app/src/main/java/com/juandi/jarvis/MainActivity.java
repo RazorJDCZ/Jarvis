@@ -25,6 +25,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebMessage;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -42,6 +43,8 @@ import androidx.webkit.WebViewFeature;
 
 import java.net.URI;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final String LOG_TAG = "JarvisMobile";
@@ -69,6 +72,8 @@ public final class MainActivity extends Activity {
     private String webConnectionState = "loading";
     private String voiceState = "idle";
     private int voiceStartGeneration;
+    private SharedCaptures sharedCaptures;
+    private final ExecutorService shareWorker = Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -77,6 +82,7 @@ public final class MainActivity extends Activity {
         getWindow().setNavigationBarColor(Color.rgb(7, 10, 18));
         setContentView(buildInterface());
         configureWebView();
+        sharedCaptures = new SharedCaptures(getApplicationContext());
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             backCallback = this::handleBack;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -86,9 +92,55 @@ public final class MainActivity extends Activity {
         String url = configuredUrl();
         if (url.isEmpty()) {
             showServerDialog(false);
+        } else if (sharedCaptures.pending()) {
+            loadAppPath("/organizer?shared=1");
         } else {
             webView.loadUrl(url);
         }
+        if (state == null) acceptShare(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        acceptShare(intent);
+    }
+
+    private void acceptShare(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        String type = intent.getType();
+        if (type == null || (!type.equals("text/plain") && !type.startsWith("image/"))) return;
+        shareWorker.execute(() -> {
+            try {
+                sharedCaptures.add(intent);
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) loadAppPath("/organizer?shared=1");
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> Toast.makeText(this, "No pude preparar el contenido compartido. Revisa las capturas pendientes o prueba una imagen más pequeña.", Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    private boolean showingOrganizer() {
+        String current = webView.getUrl();
+        return current != null && sameOrigin(current) && "/organizer".equals(Uri.parse(current).getPath());
+    }
+
+    private void sendNextShare() {
+        shareWorker.execute(() -> {
+            try {
+                String draft = sharedCaptures.next();
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && showingOrganizer()) {
+                        webView.postWebMessage(new WebMessage(draft), Uri.parse(configuredUrl()));
+                    }
+                });
+            } catch (java.io.IOException error) {
+                runOnUiThread(() -> Toast.makeText(this, "No pude cargar la captura pendiente.", Toast.LENGTH_SHORT).show());
+            }
+        });
     }
 
     private View buildInterface() {
@@ -301,6 +353,20 @@ public final class MainActivity extends Activity {
 
     public final class NativeBridge {
         @JavascriptInterface
+        public void requestShare() {
+            runOnUiThread(() -> { if (showingOrganizer()) sendNextShare(); });
+        }
+
+        @JavascriptInterface
+        public void finishShare(String id) {
+            runOnUiThread(() -> {
+                if (!showingOrganizer()) return;
+                shareWorker.execute(() -> sharedCaptures.remove(id));
+                sendNextShare();
+            });
+        }
+
+        @JavascriptInterface
         public void onConnectionState(String state, String detail) {
             runOnUiThread(() -> handleNativeConnectionState(state, detail));
         }
@@ -455,6 +521,9 @@ public final class MainActivity extends Activity {
                 popup);
         addMenuItem(menu, "07", "Recargar", webView::reload, popup);
         addMenuItem(menu, "08", "Conexión privada", () -> showServerDialog(true), popup);
+        if (sharedCaptures.pending()) {
+            addMenuItem(menu, "09", "Capturas compartidas", () -> loadAppPath("/organizer?shared=1"), popup);
+        }
         popup.showAsDropDown(anchor, anchor.getWidth() - popupWidth, dp(6));
     }
 
@@ -629,7 +698,7 @@ public final class MainActivity extends Activity {
                     }
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(URL_KEY, url).apply();
                     AmbientVoiceService.stop(this);
-                    webView.loadUrl(url);
+                    webView.loadUrl(url + (sharedCaptures.pending() ? "/organizer?shared=1" : ""));
                     updateAppBarState();
                     dialog.dismiss();
                 }));
@@ -941,6 +1010,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        shareWorker.shutdown();
         if (android.os.Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         }

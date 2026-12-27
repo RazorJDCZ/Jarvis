@@ -69,8 +69,9 @@ def test_ipv6_loopback_origin_uses_brackets() -> None:
 def test_codex_configuration_defaults_to_account_models() -> None:
     settings = Settings(brain_mode="codex")
 
-    assert settings.codex_model == "gpt-5.6-luna"
-    assert settings.codex_deep_model == "gpt-5.6-luna"
+    assert settings.codex_model == "gpt-6-luna"
+    assert settings.codex_deep_model == "gpt-6-luna"
+    assert settings.codex_pro_model == "gpt-6.1-terra"
     assert settings.codex_effort == "high"
     assert settings.codex_action_effort == "high"
     assert settings.codex_coding_permissions == "jarvis-project-only"

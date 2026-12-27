@@ -68,7 +68,7 @@
   {"text": "Elimina el aviso llamado sacar la ropa", "tool": "reminder.cancel"},
   {"text": "Enumera las fuentes privadas que ya están indexadas", "tool": "knowledge.list"},
   {"text": "Consulta mi base documental por información sobre redes", "tool": "knowledge.search"},
-  {"text": "Agrega el adjunto autorizado a mi biblioteca de conocimiento", "tool": "knowledge.add_attachment"},
+  {"text": "Agrega el adjunto autorizado a mi biblioteca de conocimiento", "tool": "knowledge.add_attachment", "acceptable": [{"tool": "attachment.list"}, {"tool": "clarification", "kind": "ClarificationNeeded"}], "note": "Sin ID disponible, consultar adjuntos o aclarar antes de indexar."},
   {"text": "¿Qué archivos adjuntos hay disponibles en esta sesión?", "tool": "attachment.list"},
   {"text": "Dime qué permisos permanentes le he concedido a Jarvis", "tool": "permission.list"},
   {"text": "Olvida la autorización recordada para cambiar el volumen", "tool": "permission.forget"},

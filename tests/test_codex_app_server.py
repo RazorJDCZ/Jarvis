@@ -34,6 +34,9 @@ class RecordingCodexClient(CodexAppServerClient):
             }
         }
         self._default_model = "gpt-5.6-luna"
+        self._models["gpt-6.1-terra"] = {
+            "supportedReasoningEfforts": [{"reasoningEffort": "high"}],
+        }
 
     async def _rpc(
         self,
@@ -240,6 +243,8 @@ async def test_coding_task_is_confined_to_exact_project_without_network(tmp_path
     resolved = str(project.resolve())
     assert answer == "Respuesta segura."
     assert thread["cwd"] == resolved
+    assert thread["model"] == "gpt-6.1-terra"
+    assert turn["model"] == "gpt-6.1-terra"
     assert thread["permissions"] == "jarvis-project-only"
     assert "sandbox" not in thread
     assert thread["approvalPolicy"] == "never"

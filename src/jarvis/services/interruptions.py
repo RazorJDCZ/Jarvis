@@ -31,8 +31,15 @@ class VoiceInterruptionMatcher:
     def __init__(self, wake_word: str) -> None:
         self.wake_word = _normalize(wake_word)
 
-    def matches(self, transcript: str) -> bool:
+    def matches(self, transcript: str, *, conversational: bool = False) -> bool:
         normalized = _normalize(transcript)
+        if conversational and normalized in {
+            "callate",
+            "deja de hablar",
+            "detente",
+            "para de hablar",
+        }:
+            return True
         match = re.fullmatch(
             rf"(?:(?:oye|hey) )?{re.escape(self.wake_word)}(?: |, )?(.+)",
             normalized,

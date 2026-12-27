@@ -323,9 +323,12 @@ class LocalActionPlanner:
             "Crea una estructura inicial sin instalar dependencias."
         ),
         "dev.codex_task": (
-            "workspace:string, project:string relativo e instruction:string. Encarga a Codex una "
-            "tarea de programación dentro del proyecto confirmado, sin red y con escritura "
-            "limitada a esa carpeta; riesgo alto."
+            "workspace:string, project:string relativo e instruction:string. Propone Jarvis Pro "
+            "si el usuario solicita crear un entregable, editar archivos o programar y especifica "
+            "una carpeta de proyecto. Para proyectos de D:/Verano_2026 usa verano_2026. "
+            "Si falta la carpeta, pide aclaración. Conserva la tarea exacta del usuario. "
+            "Solo escritura en el proyecto confirmado, sin red, riesgo alto. "
+            "No lo uses para solicitudes de explicación, correo, apps o configuración del sistema."
         ),
         "game.list": ("sin argumentos. Solo lista juegos detectados; no inicia ninguno."),
         "game.launch": (

@@ -201,6 +201,21 @@ def test_remote_api_requires_tailscale_and_passkey_then_escalates_actions(
         "Tailscale-User-Login": "owner@example.com",
         "Tailscale-User-Name": "Owner",
     }
+    store = app.state.mail.store
+    with store.db() as db:
+        db.execute(
+            "INSERT INTO accounts(id,provider,email) VALUES (?,?,?)",
+            ("test-account", "google", "owner@example.com"),
+        )
+    store.ingest("test-account", {
+        "thread_id": "focus", "version": "v1", "subject": "Correo de prueba",
+        "sender": "sender@example.org", "received": "2029-01-01T00:00:00+00:00",
+        "url": "https://mail.google.com/mail/u/0/#all/focus", "body": "Texto privado de prueba",
+    })
+    mail_id = store.list()[0]["id"]
+    store.update(mail_id, priority="high")
+    mail_detail = f"{remote_base}/api/mail/items/{mail_id}"
+    dismiss = f"{remote_base}/api/organizer/focus/mail/{mail_id}"
 
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         local_status = client.get("/api/remote/status")
@@ -215,6 +230,11 @@ def test_remote_api_requires_tailscale_and_passkey_then_escalates_actions(
             f"{remote_base}/api/health",
             headers=remote_headers,
         )
+        assert client.get(mail_detail, headers=remote_headers).status_code == 401
+        assert client.get(f"{remote_base}/api/spotify/status", headers=remote_headers).status_code == 401
+        assert client.get(f"{remote_base}/api/organizer/inbox", headers=remote_headers).status_code == 401
+        assert client.get(f"{remote_base}/api/organizer/mail-review", headers=remote_headers).status_code == 401
+        assert client.post(dismiss, headers=remote_headers, json={"action": "dismiss", "version": "v1"}).status_code == 401
         asset_links = client.get(
             f"{remote_base}/.well-known/assetlinks.json",
             headers=remote_headers,
@@ -261,6 +281,15 @@ def test_remote_api_requires_tailscale_and_passkey_then_escalates_actions(
         assert verified.json()["authenticated"] is True
         assert discoverable_authentication.status_code == 200
         assert len(discoverable_authentication.json()["options"]["allowCredentials"]) == 1
+        detail = client.get(mail_detail, headers=remote_headers)
+        assert detail.json()["body"] == "Texto privado de prueba"
+        assert detail.headers["cache-control"] == "no-store"
+        assert client.get(f"{remote_base}/api/organizer/inbox", headers=remote_headers).json()["can_open_appa"] is False
+        assert client.post(f"{remote_base}/api/organizer/open-appa", headers=remote_headers).status_code == 403
+        assert not client.get(f"{remote_base}/api/spotify/status", headers=remote_headers).json()["can_connect"]
+        assert client.post(f"{remote_base}/api/spotify/connect", headers=remote_headers).status_code == 403
+        assert client.delete(f"{remote_base}/api/spotify/connection", headers=remote_headers).status_code == 403
+        assert client.post(dismiss, headers=remote_headers, json={"action": "dismiss", "version": "v1"}).status_code == 200
 
         pending = client.post(
             f"{remote_base}/api/chat",

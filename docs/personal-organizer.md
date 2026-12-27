@@ -101,8 +101,8 @@ diario usa texto genérico y no muestra asuntos de correo en la pantalla bloquea
 El supervisor arranca Jarvis al iniciar sesión, comprueba su salud y recupera el proceso
 que él mismo inició tras fallos consecutivos. Recupera también Ollama local si el puerto
 está libre. No detiene procesos ajenos, ni cambia la suspensión o el bloqueo de Windows.
-Si detecta una instalación de Appa, también la inicia oculta cuando su puente no está activo;
-no termina instancias ajenas ni intenta abrirla sobre un puerto ocupado.
+El supervisor comprueba el estado del puente de Appa. Para reabrir Appa usa su acceso directo
+o la acción correspondiente en Jarvis.
 El estado está en `.data/supervisor.json`; los registros del servidor se rotan a 5 MB.
 Abrir `start.cmd` cuando Jarvis ya está activo reutiliza ese servidor y abre su interfaz.
 

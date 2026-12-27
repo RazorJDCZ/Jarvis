@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from jarvis import __version__
+from jarvis.actions.catalog import ActionSecurityError
 from jarvis.actions.engine import ActionEngine
 from jarvis.actions.models import ActionOutcome
 from jarvis.capabilities.api import create_capability_router
@@ -26,11 +27,13 @@ from jarvis.providers.wake_detector import LightweightWakeDetector
 from jarvis.schemas import (
     ActionDecisionRequest,
     ActionInfo,
+    AmbientPlaybackRequest,
     ChatRequest,
     ChatResponse,
     FeedbackRequest,
     HealthResponse,
     InterruptResponse,
+    ProLocationRequest,
     RemoteAuthenticationRequest,
     RemoteCredentialRequest,
     RemoteRegistrationRequest,
@@ -40,6 +43,8 @@ from jarvis.schemas import (
     VoiceResponse,
 )
 from jarvis.services.conversation import ConversationService
+from jarvis.services.delivery import DeliveryPlans
+from jarvis.services.day_assistant import DayAssistant
 from jarvis.services.feedback import FeedbackStore
 from jarvis.services.interruptions import VoiceInterruptionMatcher
 from jarvis.services.mail import MailService
@@ -54,8 +59,10 @@ from jarvis.services.remote_access import (
     RemoteDevice,
     RemoteIdentity,
 )
+from jarvis.services.spotify_api import spotify_router
 from jarvis.services.wake import WakeGate
 from jarvis.services.web_push import WebPush
+from jarvis.services.workflows import Workflows
 from jarvis.state import StateHub
 
 _SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -106,7 +113,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     conversation = ConversationService(config, brain, action_engine)
     transcriber = WhisperTranscriber(config)
     tts = PiperTTS(config)
-    wake_gate = WakeGate(config.wake_word, config.wake_window_seconds, config.max_sessions)
+    wake_gate = WakeGate(
+        config.wake_word, config.wake_window_seconds, config.max_sessions,
+        conversation_seconds=config.ambient_conversation_seconds,
+    )
     interruption_matcher = VoiceInterruptionMatcher(config.wake_word)
     remote_access = RemoteAccessService(config)
     feedback = FeedbackStore(config.data_dir / "agent-feedback.sqlite3")
@@ -115,8 +125,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     mail = MailService(config, action_engine.capabilities, codex_client)
     conversation.mail = mail
     organizer = Organizer(config, mail, action_engine.capabilities)
+    organizer.day_assistant = DayAssistant(organizer)
     organizer.recovery = Recovery(config)
     organizer.push = WebPush(organizer, remote_access)
+    if action_engine.capabilities is not None:
+        organizer.delivery = DeliveryPlans(organizer)
+        organizer.workflows = Workflows(organizer)
+        action_engine.workflows = organizer.workflows
     conversation.organizer = organizer
     if action_engine.capabilities is not None:
         action_engine.capabilities.mail = mail
@@ -145,6 +160,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception:
                 pass
 
+    async def warm_background_services():
+        # The reasoning bridge is light, but still starts after the first UI paint.
+        # Native voice models are prepared before the server is declared ready so
+        # they can never interrupt a later navigation.
+        await asyncio.sleep(2)
+        if config.brain_mode in {"auto", "codex"}:
+            await warm_brain()
+
     async def resource_guard():
         from jarvis.services.performance import gpu_free_mb
 
@@ -162,12 +185,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await mail.start()
         await organizer.start()
         await organizer.push.start()
-        voice_preload_task = asyncio.create_task(preload_voice())
+        await preload_voice()
         resource_task = asyncio.create_task(resource_guard())
-        warmup_task = (
-            asyncio.create_task(warm_brain(), name="jarvis-reasoning-warmup")
-            if config.brain_mode in {"auto", "codex"}
-            else None
+        warmup_task = asyncio.create_task(
+            warm_background_services(),
+            name="jarvis-background-warmup",
         )
         try:
             yield
@@ -175,14 +197,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await organizer.push.close()
             await organizer.close()
             await mail.close()
-            for background in (voice_preload_task, resource_task):
+            for background in (warmup_task, resource_task):
                 background.cancel()
-            await asyncio.gather(voice_preload_task, resource_task, return_exceptions=True)
-            if warmup_task is not None:
-                if not warmup_task.done():
-                    warmup_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await warmup_task
+            await asyncio.gather(warmup_task, resource_task, return_exceptions=True)
             close_brain = getattr(brain, "close", None)
             if callable(close_brain):
                 await close_brain()
@@ -207,6 +224,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.transcriber = transcriber
     app.state.tts = tts
     app.state.wake_gate = wake_gate
+    app.state.wake_detector = wake_detector
     app.state.action_engine = action_engine
     app.state.remote_access = remote_access
     app.state.feedback = feedback
@@ -288,6 +306,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from jarvis.services.assistant_api import assistant_router
 
     app.include_router(mail_router(mail, require_local_console, config.web_dir))
+    app.include_router(spotify_router(action_engine.catalog.spotify, require_local_console))
     app.include_router(
         organizer_router(organizer, require_local_console, effective_session_id, config.web_dir)
     )
@@ -524,7 +543,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def remote_stop(request: Request, payload: RemoteStopRequest):
         session_id = effective_session_id(request, payload.session_id)
         cancelled = conversation.emergency_stop(session_id)
-        wake_gate.reset(session_id)
+        if not request.state.is_remote:
+            action_engine.stop_desktop(session_id, local=True)
+        wake_gate.invalidate(session_id)
         await state_hub.set("standby", "REMOTE_STOP")
         device = remote_device(request)
         if device is not None:
@@ -563,6 +584,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     request.message,
                     remote=remote_device(http_request) is not None,
                     attachment_ids=tuple(request.attachment_ids),
+                    pro_project=request.pro_project,
                 )
         except Exception as exc:
             await state_hub.set("error", "No pude generar una respuesta")
@@ -628,6 +650,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             trace_id=answer.trace_id,
         )
 
+    @app.get("/api/pro")
+    async def pro_status(request: Request, session_id: str):
+        session = effective_session_id(request, session_id)
+        return {
+            "active": action_engine.pro_active(session),
+            "model": config.codex_pro_model,
+            "desktop": action_engine.desktop_status(session, local=not request.state.is_remote),
+        }
+
+    @app.post("/api/pro/stop")
+    async def pro_stop(request: Request, payload: RemoteStopRequest):
+        session = effective_session_id(request, payload.session_id)
+        stopped = action_engine.stop_desktop(session, local=not request.state.is_remote)
+        return {"stopped": stopped or action_engine.stop_pro(session)}
+
+    @app.post("/api/pro/location")
+    async def pro_location(payload: ProLocationRequest):
+        capabilities = action_engine.capabilities
+        if capabilities is None:
+            raise HTTPException(503, "Jarvis Pro no está disponible.")
+        project = payload.project.strip()
+        try:
+            location = await asyncio.to_thread(capabilities.pro_project, "verano_2026", project)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"project": project, "location": str(location)}
+
+    @app.get("/api/pro/history")
+    async def pro_history():
+        if organizer.workflows is None:
+            return {"jobs": []}
+        jobs = await asyncio.to_thread(organizer.workflows.jobs)
+        return {"jobs": jobs}
+
+    @app.post("/api/pro/history/{identifier}/resume")
+    async def pro_resume(request: Request, identifier: str, payload: ChatRequest):
+        session = effective_session_id(request, payload.session_id)
+        workflow = organizer.workflows
+        job = workflow.job(identifier) if workflow else None
+        if job is None:
+            raise HTTPException(404, "El encargo no está disponible.")
+        try:
+            outcome = action_engine.offer_pro_resume(
+                session, job, payload.message, remote=remote_device(request) is not None
+            )
+        except ActionSecurityError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return ChatResponse(response=outcome.message, provider="action-engine", action=action_info(outcome))
+
     @app.get("/api/actions/audit")
     async def action_audit(
         request: Request,
@@ -639,6 +710,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.delete("/api/conversation/{session_id}", status_code=204)
     async def reset_conversation(request: Request, session_id: str) -> Response:
         effective_session = effective_session_id(request, session_id)
+        wake_gate.invalidate(effective_session)
         conversation.reset(effective_session)
         await state_hub.set("standby", "Conversacion reiniciada")
         return Response(status_code=204)
@@ -671,8 +743,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session_id: Annotated[str, Form()] = "default",
         wake_mode: Annotated[bool, Form()] = False,
         wake_fast: Annotated[bool, Form()] = False,
+        pro_project: Annotated[str | None, Form(max_length=300)] = None,
+        pro_mode: Annotated[bool, Form()] = False,
     ) -> VoiceResponse:
         effective_session = effective_session_id(request, session_id)
+        ambient_revision = wake_gate.revision(effective_session) if wake_mode else None
         audio_bytes = await audio.read(config.max_audio_bytes + 1)
         if not audio_bytes:
             raise HTTPException(status_code=400, detail="El audio esta vacio")
@@ -686,7 +761,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 with stage("wake_detection"):
                     detected = await wake_detector.detects(audio_bytes)
                 if detected is False:
-                    return VoiceResponse(transcript="")
+                    return VoiceResponse(transcript="", ambient_state="standby")
             await state_hub.set("transcribing", "Preparando memoria para reconocer tu voz")
             if not config.adaptive_resources or available_ram_gb() < config.model_reserve_gb:
                 with stage("model_release"):
@@ -703,14 +778,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             with stage("transcription"):
                 transcript, language = await transcriber.transcribe(tmp_path)
+            if wake_mode and ambient_revision != wake_gate.revision(effective_session):
+                return VoiceResponse(transcript="", ambient_state="standby")
             decision = wake_gate.evaluate(
                 session_id=effective_session,
                 transcript=transcript,
                 require_wake_word=wake_mode,
             )
             if not decision.accepted:
-                await state_hub.set("standby", f"En espera de '{config.wake_word}'")
-                return VoiceResponse(transcript=transcript, language=language)
+                active = wake_mode and wake_gate.is_armed(effective_session)
+                await state_hub.set(
+                    "listening" if active else "standby",
+                    "Conversación activa" if active else f"En espera de '{config.wake_word}'",
+                )
+                return VoiceResponse(
+                    transcript=transcript, language=language,
+                    ambient_state=("conversation" if active else "standby") if wake_mode else None,
+                )
+            if decision.ended:
+                wake_gate.invalidate(effective_session)
+                action_engine.supersede_pending(effective_session)
+                await state_hub.set("standby", "Conversación ambiental cerrada")
+                return VoiceResponse(
+                    transcript=transcript, language=language, accepted=True,
+                    ambient_state="ended", response=f"De acuerdo. Di {config.wake_word} cuando me necesites.",
+                )
             if decision.needs_command:
                 await state_hub.set("listening", "Te escucho")
                 return VoiceResponse(
@@ -719,17 +811,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     accepted=True,
                     activated=True,
                     needs_command=True,
+                    ambient_state="conversation",
+                    ambient_seconds=config.wake_window_seconds,
+                    ambient_token=wake_gate.responded(effective_session, wake_only=True),
                     response="Te escucho.",
                 )
 
             await state_hub.set("thinking", "Preparando respuesta")
+            # The native background microphone has no visible approval surface.
+            # It may propose a task, but the web chat handles its explicit approval.
             answer = await conversation.reply(
                 effective_session,
                 decision.command,
                 remote=remote_device(request) is not None,
+                pro_project=(pro_project or "") if pro_mode else None,
             )
             await state_hub.set("ready", "Respuesta preparada")
             record_remote_result(request, answer.provider, answer.action)
+            ambient_token = wake_gate.responded(effective_session) if (
+                wake_mode and ambient_revision == wake_gate.revision(effective_session)
+            ) else ""
             return VoiceResponse(
                 transcript=transcript,
                 language=language,
@@ -739,6 +840,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 provider=answer.provider,
                 action=action_info(answer.action),
                 trace_id=answer.trace_id,
+                ambient_state=("conversation" if ambient_token else "standby") if wake_mode else None,
+                ambient_seconds=config.ambient_conversation_seconds if ambient_token else 0,
+                ambient_token=ambient_token,
             )
         except HTTPException:
             raise
@@ -751,6 +855,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
+
+    @app.post("/api/voice/ambient/close")
+    async def close_ambient(request: Request, payload: RemoteStopRequest):
+        session = effective_session_id(request, payload.session_id)
+        wake_gate.invalidate(session)
+        action_engine.supersede_pending(session)
+        return {"closed": True}
+
+    @app.post("/api/voice/ambient/playback")
+    async def ambient_playback(request: Request, payload: AmbientPlaybackRequest):
+        session = effective_session_id(request, payload.session_id)
+        active = wake_gate.playback_finished(session, payload.token)
+        return {"active": active, "seconds": config.ambient_conversation_seconds if active else 0}
 
     @app.post("/api/tts")
     async def synthesize(request: TTSRequest) -> Response:
@@ -772,6 +889,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session_id: Annotated[str, Form()] = "default",
         wake_mode: Annotated[bool, Form()] = False,
         wake_fast: Annotated[bool, Form()] = False,
+        pro_project: Annotated[str | None, Form(max_length=300)] = None,
+        pro_mode: Annotated[bool, Form()] = False,
     ):
         session = effective_session_id(request, session_id)
         # Read while the UploadFile is owned by this request, before response streaming.
@@ -783,7 +902,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         owned_audio = UploadFile(io.BytesIO(data), filename=audio.filename)
         return StreamingResponse(
             response_events(
-                lambda: voice_utterance(request, owned_audio, session_id, wake_mode, wake_fast),
+                lambda: voice_utterance(
+                    request, owned_audio, session_id, wake_mode, wake_fast, pro_project, pro_mode
+                ),
                 performance,
                 session,
                 timeout=config.voice_pipeline_timeout,
@@ -798,7 +919,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         audio: Annotated[UploadFile, File()],
         session_id: Annotated[str, Form()] = "default",
     ) -> InterruptResponse:
-        effective_session_id(request, session_id)
+        effective_session = effective_session_id(request, session_id)
         audio_bytes = await audio.read(config.max_audio_bytes + 1)
         if not audio_bytes:
             raise HTTPException(status_code=400, detail="El audio esta vacio")
@@ -815,10 +936,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 tmp_file.write(audio_bytes)
                 tmp_path = Path(tmp_file.name)
             transcript, language = await transcriber.transcribe(tmp_path)
+            active = wake_gate.is_armed(effective_session) or wake_gate.awaiting_playback(effective_session)
+            explicit_end = active and wake_gate.end_requested(transcript)
+            if explicit_end:
+                wake_gate.invalidate(effective_session)
+                action_engine.supersede_pending(effective_session)
             return InterruptResponse(
                 transcript=transcript,
                 language=language,
-                interrupted=interruption_matcher.matches(transcript),
+                interrupted=explicit_end or interruption_matcher.matches(transcript, conversational=active),
+                ambient_ended=explicit_end,
             )
         except HTTPException:
             raise

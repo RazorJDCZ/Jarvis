@@ -70,22 +70,6 @@ def close_for_desktop_request(
     )
 
 
-def appa_executable(config: Settings) -> Path | None:
-    configured = os.getenv("JARVIS_APPA_EXECUTABLE", "").strip()
-    candidates = []
-    if configured:
-        path = Path(configured)
-        if path.is_absolute():
-            candidates.append(path)
-    candidates.extend(
-        (
-            Path.home() / "Desktop" / "Appa Jarvis.exe",
-            config.project_root.parent / "appa" / "src-tauri" / "target" / "release" / "appa.exe",
-        )
-    )
-    return next((path for path in candidates if path.is_file()), None)
-
-
 def appa_health(config: Settings, client: httpx.Client) -> tuple[bool, bool]:
     path = config.appa_bridge_config_path
     installed = bool(
@@ -122,8 +106,6 @@ def main():
     except OSError:
         return
     child = None
-    appa_child = None
-    appa_last_launch = 0.0
     failed = 0
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     status = config.data_dir / "supervisor.json"
@@ -179,20 +161,6 @@ def main():
                             )
                         failed = 0
             appa_installed, appa_ready = appa_health(config, client)
-            if appa_installed and not appa_ready and time.monotonic() - appa_last_launch >= 60:
-                executable = appa_executable(config)
-                if executable is not None:
-                    with socket.socket() as probe:
-                        appa_port_occupied = probe.connect_ex(("127.0.0.1", 47651)) == 0
-                    if not appa_port_occupied:
-                        appa_child = subprocess.Popen(
-                            [str(executable)],
-                            cwd=executable.parent,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            creationflags=flags,
-                        )
-                        appa_last_launch = time.monotonic()
             # Ollama is independent and optional, used only for local semantic embeddings.
             ollama_required = config.semantic_enabled
             if ollama_required:
@@ -227,12 +195,7 @@ def main():
                         "pid": child.pid if child else None,
                         "appa": "ready"
                         if appa_ready
-                        else ("recovering" if appa_installed else "not-installed"),
-                        "appa_pid": (
-                            appa_child.pid
-                            if appa_child is not None and appa_child.poll() is None
-                            else None
-                        ),
+                        else ("offline" if appa_installed else "not-installed"),
                     }
                 )
             )

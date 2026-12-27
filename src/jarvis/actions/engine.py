@@ -4,13 +4,15 @@ import asyncio
 import re
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
+from threading import Event
 from uuid import uuid4
 
 from jarvis.actions.audit import ActionAuditLog
 from jarvis.actions.catalog import ActionCatalog, ActionSecurityError
 from jarvis.actions.decisions import ActionDecision, ActionDecisionInterpreter
+from jarvis.actions.desktop_pro import DesktopPro, desktop_intent, fingerprint
 from jarvis.actions.models import (
     ActionName,
     ActionOutcome,
@@ -35,6 +37,10 @@ from jarvis.config import Settings
 from jarvis.providers.codex_app_server import CodexAppServerClient
 from jarvis.schemas import ProviderStatus
 from jarvis.services.agent_state import AgentStateStore, StoredGoal
+from jarvis.services.workflows import project_snapshot
+from jarvis.services.day_assistant import command_intent
+
+_CHOOSE_REQUEST = "La solicitud incluye varios pasos. Dime cuál quieres que atienda primero."
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +172,13 @@ class ActionEngine:
         self._agent_contexts: OrderedDict[str, AgentSessionContext] = OrderedDict()
         self._clarifications: OrderedDict[str, PendingClarification] = OrderedDict()
         self._agent_goals: OrderedDict[str, ActiveAgentGoal] = OrderedDict()
+        self._pro_tasks: dict[str, asyncio.Task] = {}
+        self._pro_locations: set[str] = set()
+        self.desktop_pro = DesktopPro(settings, self.catalog, codex_client) if isinstance(self.catalog, ActionCatalog) else None
+        self._desktop_owner: str | None = None
+        self._desktop_stop: Event | None = None
+        self._desktop_progress = ""
+        self.workflows = None
         self.agent_state = AgentStateStore(settings.agent_state_path)
         self._execution_lock = asyncio.Lock()
 
@@ -413,6 +426,14 @@ class ActionEngine:
         session_id: str,
         clarification: ClarificationNeeded,
     ) -> ActionOutcome:
+        if len(self.parser.workflow_parts(clarification.original_request)) > 1:
+            self._clarifications.pop(session_id, None)
+            self._drop_agent_goal(session_id)
+            return ActionOutcome(
+                ActionStatus.REJECTED,
+                _CHOOSE_REQUEST,
+                details={"clarification_required": True},
+            )
         self._clarifications[session_id] = PendingClarification(
             original_request=clarification.original_request,
             question=clarification.question,
@@ -477,9 +498,116 @@ class ActionEngine:
         *,
         remote: bool = False,
         conversation_context: tuple[dict[str, str], ...] = (),
+        pro_project: str | None = None,
     ) -> ActionOutcome | None:
         self._prune_pending()
         command = normalize_request(text)
+        visual = desktop_intent(text)
+        if visual:
+            return await self._offer_desktop_pro(session_id, text, visual, pro_project, remote)
+        organizer = getattr(self.capabilities, "organizer", None)
+        day = getattr(organizer, "day_assistant", None)
+        if day is not None and pro_project is None:
+            compound = self._split_open_and_agenda(text)
+            if compound is not None:
+                opening, agenda_day = compound
+                self.supersede_pending(session_id)
+                self._clarifications.pop(session_id, None)
+                self._drop_agent_goal(session_id)
+                agenda = await self._read_agenda(session_id, organizer, day, agenda_day)
+                opened = await self.try_handle(session_id, opening, remote=remote)
+                if opened is None:
+                    opened = self._blocked("No pude identificar la aplicación que quieres abrir.")
+                return replace(
+                    opened, message=agenda.message + "\n\n" + opened.message,
+                    details={**opened.details, "agenda_status": agenda.status.value},
+                )
+        intent = command_intent(command) if day is not None else None
+        if intent:
+            kind, value = intent
+            if kind == "agenda":
+                return await self._read_agenda(session_id, organizer, day, value)
+            try:
+                await organizer.refresh_appa(watch=True)
+                if kind == "brief":
+                    info = await asyncio.to_thread(day.briefing)
+                    sections = []
+                    if info["events"]:
+                        sections.append("Agenda: " + ", ".join(
+                            f"{event['title']}" for event in info["events"][:3]
+                        ))
+                    if info["tasks"]:
+                        sections.append("Pendientes con fecha: " + ", ".join(task["title"] for task in info["tasks"][:3]))
+                    if info["changes"]:
+                        sections.append(info["changes"][0])
+                    if info["conflicts"]:
+                        sections.append("Se cruzan " + " y ".join(info["conflicts"][0]))
+                    if info["mail"]:
+                        sections.append("Correo para revisar: " + info["mail"][0]["subject"])
+                    answer = ". ".join(sections) + "." if sections else "No veo compromisos ni pendientes urgentes para hoy en los datos disponibles."
+                    if info["appa"].get("error") or info["calendar"].get("error"):
+                        answer += " Hay una conexión pendiente de actualizar."
+                    details = {"day_brief": True}
+                elif kind == "radar":
+                    info = await asyncio.to_thread(day.radar, value)
+                    name = info["project"]["name"]
+                    due = info["project"].get("target_date")
+                    pending = ", ".join(task["title"] for task in info["tasks"][:3])
+                    answer = f"En {name}, falta {pending}." if pending else f"No veo tareas pendientes registradas en {name}."
+                    if due:
+                        answer += f" La fecha objetivo es {due[:10]}."
+                    answer += f" Hay {len(info['blocks'])} bloques, {len(info['mail'])} correos y {len(info['jobs'])} encargos Pro vinculados."
+                    details = {"day_radar": info["project"]["id"]}
+                else:
+                    info = await asyncio.to_thread(day.recommend, value)
+                    answer = info.get("warning") or (
+                        "Te dejé opciones para mover tus bloques. Revisa los horarios y elige cuáles guardar."
+                        if info["moves"] else
+                        "No encontré bloques de preparación que pueda reubicar con ese criterio. Tu agenda sigue igual."
+                    )
+                    details = {"day_reschedule": info["id"]} if info["moves"] else {}
+            except (ValueError, RuntimeError) as exc:
+                return self._blocked(str(exc))
+            self.supersede_pending(session_id)
+            self._clarifications.pop(session_id, None)
+            return ActionOutcome(ActionStatus.COMPLETED, answer, details=details)
+        delivery = getattr(organizer, "delivery", None)
+        if delivery is not None:
+            plan = re.fullmatch(
+                r'\s*(?:(?:oye\s+)?jarvis[,\s]+)?(?:organ[ií]zame|planifica|planif[ií]came) (?:la |esta )?entrega'
+                r'(?: del correo)?(?: con asunto)?\s+(.+?)\s+para (.+?)[.!?]*',
+                text, re.I,
+            )
+            if plan:
+                try:
+                    result = await asyncio.to_thread(delivery.offer, plan[1].strip(' «»"'), plan[2])
+                except (ValueError, RuntimeError) as exc:
+                    return self._blocked(str(exc))
+                self.supersede_pending(session_id)
+                return ActionOutcome(ActionStatus.COMPLETED, "Preparé un plan para revisar.", details={"delivery": result["id"]})
+        if self.workflows is not None:
+            resume = re.fullmatch(
+                r"\s*(?:(?:oye\s+)?jarvis[,:\s]+)?(?:retoma|reanuda)\s+([^:\n]+)"
+                r"(?::\s*(.+))?",
+                text, re.I | re.S,
+            )
+            try:
+                reminder = await asyncio.to_thread(self.workflows.chat_reminder, text.strip())
+                if reminder:
+                    self.supersede_pending(session_id)
+                    return ActionOutcome(ActionStatus.COMPLETED, reminder)
+                if resume:
+                    try:
+                        job = self.workflows.resolve_job(resume[1])
+                    except RuntimeError:
+                        if pro_project is not None or re.search(
+                            r"\b(?:pro|encargo|informe|proyecto)\b", normalize_request(resume[1])
+                        ):
+                            raise
+                    else:
+                        return self.offer_pro_resume(session_id, job, resume[2] or "", remote=remote)
+            except (ValueError, RuntimeError) as exc:
+                return self._blocked(str(exc))
         decision = re.sub(r"[,;.!?]+", " ", command)
         decision = re.sub(r"\s+", " ", decision).strip()
         dialog = self._dialogs.get(session_id)
@@ -501,7 +629,22 @@ class ActionEngine:
         spoken_decision = ActionDecisionInterpreter.interpret(text)
         if spoken_decision is ActionDecision.APPROVE:
             if pending is None:
+                if session_id in self._clarifications:
+                    return ActionOutcome(
+                        ActionStatus.REJECTED, self._clarifications[session_id].question,
+                        details={"clarification_required": True},
+                    )
+                if self._last_turn_requested_scope(conversation_context):
+                    return ActionOutcome(
+                        ActionStatus.REJECTED, _CHOOSE_REQUEST,
+                        details={"clarification_required": True},
+                    )
                 return None
+            if pending.action.name in {ActionName.DEV_CODEX_TASK, ActionName.DESKTOP_PRO}:
+                return replace(
+                    self._confirmation_outcome(pending),
+                    message="Pulsa Activar Pro y ejecutar para autorizar el encargo en pantalla.",
+                )
             remember = bool(re.search(r"\b(?:siempre|recuerda)\b", decision))
             return await self.decide(
                 session_id,
@@ -544,12 +687,51 @@ class ActionEngine:
         # confirmation. A new independent utterance supersedes stale autonomous work.
         if pending_clarification is None and resumable_goal is None:
             self._drop_agent_goal(session_id)
+        if re.fullmatch(r"(?:activa (?:el )?)?modo pro", command):
+            return ActionOutcome(
+                status=ActionStatus.COMPLETED,
+                message=(
+                    "Puedo activar Pro para un encargo concreto. Indica qué debe quedar listo "
+                    "y en qué carpeta de D:\\Verano_2026, o usa el botón Modo Pro."
+                ),
+            )
         parsed = self.parser.parse(text)
         if isinstance(parsed, BlockedIntent):
             self._clarifications.pop(session_id, None)
             return self._blocked(parsed.reason)
+        if pro_project is not None:
+            if not pro_project.strip():
+                return ActionOutcome(
+                    status=ActionStatus.COMPLETED,
+                    message="Abre «Configurar ubicación de archivos» para elegir dónde trabajar. "
+                    "Después dime qué quieres que prepare.",
+                )
+            self._clarifications.pop(session_id, None)
+            self._drop_agent_goal(session_id)
+            if not self.settings.safe_actions_enabled:
+                return self._blocked("El motor de acciones está desactivado.")
+            try:
+                action = self.catalog.prepare(ActionPlan(
+                    ActionName.DEV_CODEX_TASK,
+                    {"workspace": "verano_2026", "project": pro_project, "instruction": text},
+                ))
+            except ActionSecurityError as exc:
+                return self._blocked(str(exc))
+            offer = self._request_confirmation(session_id, action, remote=remote)
+            return replace(
+                offer,
+                message="Tengo el encargo listo. Revisa la carpeta y lo que voy a hacer. "
+                "Cuando quieras, pulsa Confirmar encargo.",
+            )
         planning_text = text
         continuation = False
+        # A mixed request in the transcript is not an authorization to revive its steps.
+        # A new, self-contained command is still eligible for deterministic parsing.
+        if parsed is None and self._last_turn_requested_scope(conversation_context):
+            return ActionOutcome(
+                ActionStatus.REJECTED, _CHOOSE_REQUEST,
+                details={"clarification_required": True},
+            )
         if resumable_goal is not None and pending_clarification is None:
             continuation = True
             planning_text = (
@@ -557,7 +739,9 @@ class ActionEngine:
                 f"Objetivo original: {resumable_goal.original_request}"
             )
         if pending_clarification is not None and parsed is None:
-            if not self.parser.has_agent_intent(text):
+            if not self.parser.has_agent_intent(text) and len(
+                self.parser.workflow_parts(pending_clarification.original_request)
+            ) == 1:
                 continuation = True
                 planning_text = (
                     f"Solicitud original: {pending_clarification.original_request}\n"
@@ -648,6 +832,8 @@ class ActionEngine:
         goal_request = resumable_goal.original_request if resumable_goal is not None else text
         goal_remote = remote or (resumable_goal.remote if resumable_goal is not None else False)
         self._start_agent_goal(session_id, goal_request, resolved, goal_remote)
+        if prepared.name is ActionName.DEV_CODEX_TASK:
+            self._drop_agent_goal(session_id)
         prepared = self._apply_remote_policy(prepared, goal_remote)
         if self._needs_confirmation(prepared, goal_remote, session_id):
             outcome = self._request_confirmation(session_id, prepared, remote=goal_remote)
@@ -655,6 +841,39 @@ class ActionEngine:
             outcome = await self._execute(session_id, prepared)
         self._remember_agent_turn(session_id, text, resolved, outcome)
         return outcome
+
+    def _split_open_and_agenda(self, text):
+        parts = self.parser.workflow_parts(text)
+        if len(parts) != 2:
+            return None
+        for opening, agenda in (parts, parts[::-1]):
+            intent = command_intent(agenda)
+            if intent is None or intent[0] not in {"agenda", "brief"}:
+                continue
+            parsed = self.parser.parse(opening)
+            if isinstance(parsed, ActionPlan) and parsed.name in {
+                ActionName.APP_OPEN, ActionName.GAME_LAUNCH, ActionName.BROWSER_OPEN,
+            }:
+                return opening, intent[1] or "hoy"
+        return None
+
+    @staticmethod
+    def _last_turn_requested_scope(context):
+        return bool(
+            context and context[-1].get("role") == "assistant"
+            and context[-1].get("content") == _CHOOSE_REQUEST
+        )
+
+    async def _read_agenda(self, session_id, organizer, day, selector):
+        self.supersede_pending(session_id)
+        self._clarifications.pop(session_id, None)
+        self._drop_agent_goal(session_id)
+        try:
+            await organizer.refresh_appa(watch=True)
+            message = await asyncio.to_thread(day.agenda, selector)
+        except (RuntimeError, ValueError, OSError) as exc:
+            return self._blocked(str(exc))
+        return ActionOutcome(ActionStatus.COMPLETED, message)
 
     def _apply_remote_policy(
         self,
@@ -854,6 +1073,8 @@ class ActionEngine:
                 f"Un flujo puede contener entre dos y {self.settings.agent_max_steps} acciones."
             )
         steps = tuple(self.catalog.prepare(step) for step in plan.steps)
+        if any(step.name is ActionName.DEV_CODEX_TASK for step in steps):
+            raise ActionSecurityError("Confirma cada encargo de Jarvis Pro por separado.")
         if any(step.name is ActionName.SCREEN_CLICK for step in steps):
             raise ActionSecurityError(
                 "El clic visual debe ejecutarse por separado porque requiere dos confirmaciones."
@@ -889,22 +1110,39 @@ class ActionEngine:
         self._pending.move_to_end(session_id)
         while len(self._pending) > max(1, self.settings.max_sessions):
             self._pending.popitem(last=False)
+        outcome = self._confirmation_outcome(pending)
+        self.audit.record(session_id, action, outcome)
+        return outcome
+
+    def _confirmation_outcome(self, pending: PendingAction) -> ActionOutcome:
+        action = pending.action
+        is_pro = action.name is ActionName.DEV_CODEX_TASK
         risk_label = "alto" if action.risk is ActionRisk.HIGH else "medio"
-        outcome = ActionOutcome(
-            status=ActionStatus.PENDING,
-            message=(
+        if action.name is ActionName.DESKTOP_PRO:
+            message = (
+                "Revisa el alcance y pulsa Autorizar encargo. Pro analizará con Codex solo la "
+                "ventana o el PDF indicados. Puedes detenerlo desde Jarvis."
+            )
+        elif is_pro:
+            message = (
+                "Te propongo activar Jarvis Pro para este encargo. Revisa la carpeta y la tarea "
+                "en pantalla y pulsa Activar Pro y ejecutar si estás de acuerdo."
+            )
+        else:
+            message = (
                 f"Necesito tu confirmación para: {action.description}. Riesgo {risk_label}. "
                 "Di confirma o cancela, o usa los botones de la interfaz."
-            ),
-            action_id=action_id,
+            )
+        return ActionOutcome(
+            status=ActionStatus.PENDING,
+            message=message,
+            action_id=pending.action_id,
             name=action.name,
             risk=action.risk,
             description=action.description,
             requires_confirmation=True,
             details={"rememberable": self._can_remember(action)},
         )
-        self.audit.record(session_id, action, outcome)
-        return outcome
 
     @staticmethod
     def _match_dialog_choice(text: str, options: tuple[str, ...]) -> str | None:
@@ -1061,6 +1299,25 @@ class ActionEngine:
                 status=ActionStatus.REJECTED,
                 message="La confirmación no existe, expiró o pertenece a otra sesión.",
             )
+        if pending.action.name is ActionName.DESKTOP_PRO and approve is True:
+            if choice != "autorizar-escritorio":
+                return self._confirmation_outcome(pending)
+            if self._desktop_owner is not None or any(not task.done() for task in self._pro_tasks.values()):
+                return replace(self._confirmation_outcome(pending), message="Ya hay un encargo activo. Detenlo o espera a que termine.")
+            if self._execution_lock.locked():
+                return replace(self._confirmation_outcome(pending), message="Otra acción está usando el motor. Reintenta cuando termine.")
+        if pending.action.name is ActionName.DEV_CODEX_TASK and approve is True:
+            if choice != "activar-pro":
+                return self._confirmation_outcome(pending)
+            if self._desktop_owner is not None:
+                return replace(self._confirmation_outcome(pending), message="Termina el encargo de escritorio antes de iniciar otro encargo Pro.")
+            if session_id in self._pro_tasks:
+                return replace(
+                    self._confirmation_outcome(pending),
+                    message="Ya hay un encargo Pro activo en esta sesión.",
+                )
+            if pending.action.arguments.get("confirmed_project") in self._pro_locations:
+                return replace(self._confirmation_outcome(pending), message="Pro ya está trabajando en esa carpeta.")
         self._pending.pop(session_id, None)
         if approve is not True:
             self._drop_agent_goal(session_id)
@@ -1074,6 +1331,26 @@ class ActionEngine:
             )
             self.audit.record(session_id, pending.action, outcome)
             return outcome
+        if pending.action.name is ActionName.DESKTOP_PRO:
+            self._desktop_owner = session_id
+            stop = Event()
+            self._desktop_stop = stop
+            self._desktop_progress = "Iniciando encargo de escritorio"
+            task = asyncio.create_task(self._run_desktop_pro(pending, stop))
+            self._pro_tasks[session_id] = task
+            task.add_done_callback(lambda finished: self._release_desktop_pro(session_id, finished))
+            return await asyncio.shield(task)
+        if pending.action.name is ActionName.DEV_CODEX_TASK and self.workflows is not None:
+            job = self.workflows.begin(
+                action_id,
+                pending.action.arguments,
+                self.workflows.job(pending.action.arguments.get("previous_job")),
+            )
+            task = asyncio.create_task(self._run_saved_pro(session_id, pending.action, job))
+            self._pro_tasks[session_id] = task
+            self._pro_locations.add(job["location"])
+            task.add_done_callback(lambda finished: self._release_saved_pro(session_id, job, finished))
+            return await asyncio.shield(task)
         outcome = await self._execute(session_id, pending.action, action_id)
         if remember and outcome.status is ActionStatus.COMPLETED:
             remembered = self._remember_permission(
@@ -1129,6 +1406,8 @@ class ActionEngine:
                 status=ActionStatus.REJECTED,
                 message="El diálogo ya no existe, expiró o pertenece a otra sesión.",
             )
+        if self._desktop_owner is not None:
+            return self._blocked("Pro tiene una ventana en uso. Espera a que termine antes de actuar sobre el diálogo.")
         self._dialogs.pop(session_id, None)
         result = await self.catalog.choose_dialog_option(
             dialog.parent_handle,
@@ -1326,11 +1605,27 @@ class ActionEngine:
         action_id: str | None = None,
     ) -> ActionOutcome:
         try:
-            async with self._execution_lock:
-                if getattr(self.catalog, "session_aware", False):
-                    result = await self.catalog.execute(action, session_id=session_id)
-                else:
-                    result = await self.catalog.execute(action)
+            if action.name is ActionName.DEV_CODEX_TASK and self.workflows is None:
+                task = asyncio.create_task(self._execute_catalog(session_id, action))
+                self._pro_tasks[session_id] = task
+                try:
+                    result = await task
+                except asyncio.CancelledError:
+                    # A deliberate stop cancels the child turn, not the response to the client.
+                    if asyncio.current_task().cancelling():
+                        raise
+                    cancelled = ActionOutcome(
+                        status=ActionStatus.CANCELLED,
+                        message="Detuve Jarvis Pro. Revisa la carpeta por si hay cambios parciales.",
+                        action_id=action_id,
+                        name=action.name,
+                    )
+                    self.audit.record(session_id, action, cancelled)
+                    return cancelled
+                finally:
+                    self._pro_tasks.pop(session_id, None)
+            else:
+                result = await self._execute_catalog(session_id, action)
         except Exception as exc:
             result = ExecutionResult(
                 False,
@@ -1403,6 +1698,150 @@ class ActionEngine:
         self._drop_agent_goal(session_id)
         return outcome
 
+    def offer_pro_resume(self, session_id, job, extra, *, remote=False):
+        if not self.settings.safe_actions_enabled:
+            raise ActionSecurityError("El motor de acciones está desactivado.")
+        if job["status"] == "running":
+            raise ActionSecurityError("El encargo sigue en curso.")
+        action = self.catalog.prepare(ActionPlan(ActionName.DEV_CODEX_TASK, {
+            "workspace": job["workspace"],
+            "project": job["project"],
+            "instruction": self.workflows.continuation(job, extra),
+        }))
+        if action.arguments["confirmed_project"] != job["location"]:
+            raise ActionSecurityError("La ubicación del encargo cambió.")
+        action = replace(action, arguments={**action.arguments, "previous_job": job["id"]})
+        self.supersede_pending(session_id)
+        return self._request_confirmation(session_id, action, remote=remote)
+
+    async def _run_saved_pro(self, session_id, action, job):
+        from pathlib import Path
+
+        status = "failed"
+        files = []
+        summary = "No se pudo completar el encargo."
+        try:
+            project = self.capabilities.pro_project(job["workspace"], job["project"])
+            if project != Path(job["location"]):
+                raise ActionSecurityError("La carpeta cambió desde la confirmación.")
+            before = await asyncio.to_thread(project_snapshot, project)
+            outcome = await self._execute(session_id, action, job["id"])
+            after = await asyncio.to_thread(project_snapshot, project)
+            files = [path for path, metadata in after.items() if before.get(path) != metadata]
+            summary = outcome.message
+            status = "completed" if outcome.status is ActionStatus.COMPLETED else "failed"
+            return replace(outcome, details={**outcome.details, "pro_job": job["id"]})
+        except asyncio.CancelledError:
+            status = "interrupted"
+            summary = "Detuve el encargo. Revisa la carpeta por si hay cambios parciales."
+            return ActionOutcome(ActionStatus.CANCELLED, summary, job["id"], action.name)
+        except (OSError, ValueError) as exc:
+            summary = str(exc)
+            return ActionOutcome(ActionStatus.FAILED, summary, job["id"], action.name)
+        finally:
+            self.workflows.finish(job, status, summary, files)
+
+    def _release_saved_pro(self, session_id, job, task):
+        self._pro_tasks.pop(session_id, None)
+        self._pro_locations.discard(job["location"])
+        if task.cancelled():
+            self.workflows.finish(job, "interrupted", "Se detuvo antes de empezar.", [])
+        else:
+            # Retrieve any exception even if the initiating HTTP client disconnected.
+            task.exception()
+
+    async def _execute_catalog(
+        self, session_id: str, action: PreparedAction | PreparedWorkflow
+    ) -> ExecutionResult:
+        async with self._execution_lock:
+            if self._desktop_owner is not None and any(
+                step.name.value.partition(".")[0] in {
+                    "app", "browser", "window", "ui", "pointer", "screen", "desktop", "screenshot",
+                    "clipboard", "path", "dialog", "game",
+                }
+                for step in (action.steps if isinstance(action, PreparedWorkflow) else (action,))
+            ):
+                return ExecutionResult(False, "Pro tiene una ventana en uso. Detén el control visual o espera a que termine.")
+            if getattr(self.catalog, "session_aware", False):
+                return await self.catalog.execute(action, session_id=session_id)
+            return await self.catalog.execute(action)
+
+    def pro_active(self, session_id: str) -> bool:
+        task = self._pro_tasks.get(session_id)
+        return task is not None and not task.done()
+
+    def stop_pro(self, session_id: str) -> bool:
+        if self._desktop_owner == session_id and self._desktop_stop:
+            if self._desktop_stop.is_set():
+                return False
+            self._desktop_stop.set()
+        task = self._pro_tasks.get(session_id)
+        return bool(task is not None and task.cancel())
+
+    def desktop_status(self, session_id: str, *, local: bool) -> dict:
+        visible = self._desktop_owner is not None and (local or self._desktop_owner == session_id)
+        return {"active": visible, "progress": self._desktop_progress if visible else ""}
+
+    def stop_desktop(self, session_id: str, *, local: bool) -> bool:
+        owner = self._desktop_owner
+        return bool(owner and (local or owner == session_id) and self.stop_pro(owner))
+
+    async def _offer_desktop_pro(self, session_id, text, visual, pro_project, remote):
+        self.supersede_pending(session_id)
+        mode, title = visual
+        if mode == "stop":
+            stopped = self.stop_desktop(session_id, local=not remote)
+            return ActionOutcome(ActionStatus.COMPLETED, "Solicité detener el encargo." if stopped else "El control visual está inactivo.")
+        if mode == "ask":
+            return self._blocked('Di «usa control visual en "Título exacto de la ventana" para…». Para un PDF y un borrador en Word, elige primero la carpeta en Modo Pro.')
+        desktop = self.desktop_pro
+        if not self.settings.safe_actions_enabled or not desktop or not desktop.codex:
+            return self._blocked("El control de escritorio requiere el motor de acciones y la sesión de Codex.")
+        if mode == "window" and not self.settings.vision_actions_enabled:
+            return self._blocked("La visión de escritorio está desactivada.")
+        if len(text) > 5000:
+            return self._blocked("Reduce el encargo de escritorio a 5000 caracteres.")
+        arguments = {"mode": mode, "instruction": text.strip()}
+        try:
+            if mode == "window":
+                window = await asyncio.to_thread(desktop.io.resolve, title)
+                arguments["window"] = asdict(window)
+                description = f"Observar «{window.title}» y navegar dentro de esa ventana. Encargo: {text.strip()}"
+            else:
+                project = await asyncio.to_thread(desktop.project, pro_project or "")
+                pdf = await asyncio.to_thread(desktop.resolve_pdf, project, text)
+                version = await asyncio.to_thread(fingerprint, pdf)
+                arguments.update(project=pro_project, pdf=pdf.name, confirmed_project=str(project), pdf_version=version)
+                description = f"Leer «{pdf.name}» y guardar un DOCX nuevo en «{project}». Encargo: {text.strip()}"
+        except (RuntimeError, ValueError, OSError) as exc:
+            return self._blocked(str(exc))
+        return self._request_confirmation(session_id, PreparedAction(
+            ActionName.DESKTOP_PRO, arguments, ActionRisk.HIGH, description, ActionSource.DETERMINISTIC,
+        ), remote=remote)
+
+    async def _run_desktop_pro(self, pending, stop):
+        def progress(message):
+            self._desktop_progress = message
+        try:
+            result = await self.desktop_pro.run(pending.action.arguments, stop, progress)
+            outcome = ActionOutcome(
+                ActionStatus.COMPLETED if result.success else ActionStatus.FAILED,
+                result.message, pending.action_id, ActionName.DESKTOP_PRO, ActionRisk.HIGH,
+                details=result.details,
+            )
+        except asyncio.CancelledError:
+            outcome = ActionOutcome(ActionStatus.CANCELLED, "Encargo de escritorio detenido.", pending.action_id, ActionName.DESKTOP_PRO)
+        self.audit.record(pending.session_id, pending.action, outcome)
+        return outcome
+
+    def _release_desktop_pro(self, session_id, task):
+        self._pro_tasks.pop(session_id, None)
+        self._desktop_owner = None
+        self._desktop_stop = None
+        self._desktop_progress = ""
+        if not task.cancelled():
+            task.exception()
+
     def _observe_execution(
         self,
         session_id: str,
@@ -1465,6 +1904,7 @@ class ActionEngine:
             return
 
     def reset(self, session_id: str) -> None:
+        self.stop_pro(session_id)
         self._pending.pop(session_id, None)
         self._dialogs.pop(session_id, None)
         self._visual_contexts.pop(session_id, None)
@@ -1474,6 +1914,7 @@ class ActionEngine:
         self.agent_state.clear_session(session_id)
 
     def emergency_stop(self, session_id: str) -> dict[str, int]:
+        self.stop_pro(session_id)
         cancelled_actions = int(self._pending.pop(session_id, None) is not None)
         cancelled_dialogs = int(self._dialogs.pop(session_id, None) is not None)
         cancelled_clarifications = int(self._clarifications.pop(session_id, None) is not None)
@@ -1493,20 +1934,16 @@ class ActionEngine:
         pending = self._pending.get(session_id)
         if pending is None:
             return None
-        return ActionOutcome(
-            status=ActionStatus.PENDING,
-            message=f"Sigue pendiente: {pending.action.description}.",
-            action_id=pending.action_id,
-            name=pending.action.name,
-            risk=pending.action.risk,
-            description=pending.action.description,
-            requires_confirmation=True,
-        )
+        return self._confirmation_outcome(pending)
 
     def recent_audit(self, limit: int = 30):
         return self.audit.recent(limit)
 
     async def close(self) -> None:
+        tasks = tuple(self._pro_tasks.items())
+        for session_id, _task in tasks:
+            self.stop_pro(session_id)
+        await asyncio.gather(*(task for _, task in tasks), return_exceptions=True)
         close_planner = getattr(self.planner, "close", None)
         if callable(close_planner):
             await close_planner()

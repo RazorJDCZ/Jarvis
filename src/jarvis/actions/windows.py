@@ -13,11 +13,21 @@ from typing import Any
 from uuid import uuid4
 
 from jarvis.actions.models import ExecutionResult
+from jarvis.capabilities.gaming import is_epic_launch_target
 
 
 def _normalize(value: str) -> str:
     normalized = unicodedata.normalize("NFKD", value.casefold())
     return "".join(char for char in normalized if not unicodedata.combining(char))
+
+
+def windows_desktop_roots() -> tuple[Path, ...]:
+    candidates = [
+        Path(base) / "Desktop"
+        for variable in ("USERPROFILE", "OneDrive", "PUBLIC")
+        if (base := os.environ.get(variable, "").strip())
+    ]
+    return tuple(dict.fromkeys(path for path in candidates if path.is_dir()))
 
 
 @dataclass(frozen=True, slots=True)
@@ -819,14 +829,7 @@ class AppController:
             )
             if str(path) and path.exists()
         )
-        desktop_candidates: list[Path] = []
-        for environment_name in ("USERPROFILE", "OneDrive", "PUBLIC"):
-            base = os.environ.get(environment_name, "").strip()
-            if base:
-                desktop_candidates.append(Path(base) / "Desktop")
-        self._desktop_roots = tuple(
-            dict.fromkeys(path for path in desktop_candidates if path.exists())
-        )
+        self._desktop_roots = windows_desktop_roots()
         self._launcher_roots = tuple(
             dict.fromkeys((*self._start_menu_roots, *self._desktop_roots))
         )
@@ -1245,16 +1248,10 @@ class AppController:
         )
 
     def open_game_protocol(self, target: str, display_name: str) -> ExecutionResult:
-        """Open only a launch target produced by the trusted game-manifest reader."""
+        """Hand a validated Steam or Epic launch request to Windows."""
 
         steam = re.fullmatch(r"steam://rungameid/\d{1,12}", target, flags=re.IGNORECASE)
-        epic = re.fullmatch(
-            r"com\.epicgames\.launcher://apps/[A-Za-z0-9._%~-]{1,600}"
-            r"\?action=launch&silent=true",
-            target,
-            flags=re.IGNORECASE,
-        )
-        if steam is None and epic is None:
+        if steam is None and not is_epic_launch_target(target):
             return ExecutionResult(
                 False, "El destino del juego no pertenece a un launcher permitido."
             )
@@ -1454,11 +1451,11 @@ class DesktopInputController:
             )
         return self.click(x, y)
 
-    def scroll(self, amount: int) -> ExecutionResult:
+    def scroll(self, amount: int, *, position: tuple[int, int] | None = None) -> ExecutionResult:
         try:
             from pywinauto.mouse import scroll
 
-            scroll(wheel_dist=amount)
+            scroll(coords=position if position is not None else self._cursor_position(), wheel_dist=amount)
             direction = "arriba" if amount > 0 else "abajo"
             return ExecutionResult(True, f"Desplacé la vista hacia {direction}.")
         except Exception as exc:

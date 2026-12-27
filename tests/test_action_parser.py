@@ -201,9 +201,11 @@ def test_normalization_accepts_comma_between_greeting_and_wake_word() -> None:
         ("Oye, Jarvis, dame abriendo Fortnite, por favor.", "fortnite"),
         ("Jarvis, dame abriendo Appa.", "appa"),
         ("Dame abriendo Google Chrome, por favor", "google chrome"),
+        ("Jarvis, ¿me puedes dar abriendo Rocket League por favor?", "rocket league"),
+        ("¿Será que me podrías dar abriendo Gang Beasts, porfa?", "gang beasts"),
     ],
 )
-def test_colloquial_dame_abriendo_routes_to_application_engine(
+def test_colloquial_opening_routes_to_application_engine(
     phrase: str,
     target: str,
 ) -> None:
@@ -216,6 +218,20 @@ def test_colloquial_dame_abriendo_routes_to_application_engine(
     assert parsed.name is ActionName.APP_OPEN
     assert parsed.arguments == {"app": target}
     assert parser.has_agent_intent(phrase) is True
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Por favor, no me des abriendo Rocket League.",
+        "¿Me puedes explicar cómo abrir Rocket League?",
+    ],
+)
+def test_colloquial_opening_does_not_execute_a_negation_or_question(phrase: str) -> None:
+    parser = DeterministicActionParser()
+
+    assert parser.parse(phrase) is None
+    assert not parser.has_agent_intent(phrase)
 
 
 @pytest.mark.parametrize(

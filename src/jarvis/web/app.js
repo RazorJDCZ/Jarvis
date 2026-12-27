@@ -69,6 +69,12 @@ const elements = {
   controlDeckDialog: document.querySelector("#controlDeckDialog"),
   closeControlDeckButton: document.querySelector("#closeControlDeckButton"),
   controlDeckSummary: document.querySelector("#controlDeckSummary"),
+  notificationCenterButton: document.querySelector("#notificationCenterButton"),
+  notificationCount: document.querySelector("#notificationCount"),
+  notificationCenterDialog: document.querySelector("#notificationCenterDialog"),
+  closeNotificationCenterButton: document.querySelector("#closeNotificationCenterButton"),
+  notificationCenterStatus: document.querySelector("#notificationCenterStatus"),
+  notificationList: document.querySelector("#notificationList"),
   deckTabs: [...document.querySelectorAll("[data-deck-tab]")],
   deckPanels: [...document.querySelectorAll("[data-deck-panel]")],
   deckRefreshButtons: [...document.querySelectorAll("[data-deck-refresh]")],
@@ -153,6 +159,7 @@ const appState = {
   healthTimer: null,
   notificationTimer: null,
   notificationPending: false,
+  notifications: [],
   initialized: false,
   pairingTimer: null,
   bootstrapRetryTimer: null,
@@ -260,6 +267,7 @@ function addMessage(role, text, label, metadata = {}) {
   labelElement.textContent = displayLabel;
   textElement.textContent = text;
   article.append(labelElement, textElement);
+  if (metadata.action) attachActionLinks(article, metadata.action);
   if (metadata.traceId) {
     attachTraceDetails(article, metadata.traceId);
     if (role === "jarvis") {
@@ -287,6 +295,49 @@ function addMessage(role, text, label, metadata = {}) {
     elements.activityCode.textContent = `CTX-${String(appState.activityCount).padStart(3, "0")}`;
   }
   elements.transcript.scrollTo({ top: elements.transcript.scrollHeight, behavior: "smooth" });
+}
+
+function attachActionLinks(article, action) {
+  if (action?.status !== "completed" || !action.details) return;
+  const { task, project, event, delivery } = action.details;
+  const records = [
+    [task?.source === "appa" && task.id, "tasks", "Ver tarea en Appa"],
+    [project?.id, "projects", "Ver proyecto en Appa"],
+    [event?.id, "calendar", "Ver evento en Appa"],
+  ];
+  for (const [id, kind, label] of records) {
+    if (appState.remote || typeof id !== "string" || !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(id)) continue;
+    const button = document.createElement("button");
+    button.className = "notification-card-link";
+    button.type = "button";
+    button.textContent = label;
+    button.onclick = async () => {
+      button.disabled = true;
+      try { await postJson(`/api/organizer/appa-record/${kind}/${encodeURIComponent(id)}`, {}); }
+      catch (error) { showToast(error.message, 5500); }
+      finally { button.disabled = false; }
+    };
+    article.append(button);
+  }
+  if (typeof delivery === "string" && /^[a-f0-9]{32}$/.test(delivery)) {
+    const link = document.createElement("a");
+    link.className = "notification-card-link";
+    link.href = "/organizer?delivery=" + delivery;
+    link.textContent = "Revisar plan de entrega";
+    article.append(link);
+  }
+  const { day_brief: brief, day_radar: radar, day_reschedule: replan } = action.details;
+  const dayLink = brief ? ["brief=1", "Ver resumen de hoy"]
+    : typeof radar === "string" && /^[a-z0-9-]{1,128}$/i.test(radar) ? ["radar=" + radar, "Abrir radar del proyecto"]
+    : typeof replan === "string" && /^[a-f0-9]{32}$/.test(replan) ? ["reschedule=" + replan, "Revisar cambios de horario"]
+    : null;
+  if (dayLink) {
+    const link = document.createElement("a");
+    link.className = "notification-card-link";
+    link.href = "/organizer?" + dayLink[0];
+    link.textContent = dayLink[1];
+    article.append(link);
+  }
 }
 
 async function readError(response) {
@@ -886,21 +937,20 @@ async function pollNotifications() {
   appState.notificationPending = true;
   try {
     const result = await optionalJson(
-      deckSessionPath("/api/notifications", { consume: false }),
+      deckSessionPath("/api/notifications", { consume: false, include_acknowledged: true }),
     );
     if (!result.available) return;
     const notifications = payloadArray(result.data, ["notifications", "items"]);
+    appState.notifications = notifications;
+    renderNotificationCenter();
     for (const notification of notifications) {
+      if (notification.acknowledged) continue;
       const isSystemAlert = firstText(notification, ["event"], "") === "system-alert";
       const title = firstText(
         notification,
         isSystemAlert ? ["message", "title"] : ["title", "message"],
         isSystemAlert ? "El monitor detectó una condición que requiere atención." : "Recordatorio",
       );
-      const messageLabel = isSystemAlert ? "JARVIS // SYSTEM MONITOR" : "JARVIS // AGENDA";
-      const toastLabel = isSystemAlert ? "Alerta del sistema" : "Recordatorio";
-      addMessage("system", title, messageLabel);
-      showToast(`${toastLabel}: ${title}`, 8000);
       if (
         "Notification" in window &&
         Notification.permission === "granted" &&
@@ -910,7 +960,9 @@ async function pollNotifications() {
           new Notification(
             isSystemAlert ? "Alerta del sistema de Jarvis" : "Recordatorio de Jarvis",
             {
-              body: title,
+              body: ["pro-job", "conditional"].includes(notification.event)
+                ? "Tienes un aviso para revisar en Jarvis."
+                : title,
               icon: "/static/icon.svg?v=agent-v8",
               tag: isSystemAlert
                 ? `jarvis-system-${notification.metric || title}`
@@ -931,6 +983,107 @@ async function pollNotifications() {
   } finally {
     appState.notificationPending = false;
   }
+}
+
+function notificationSeenKey() {
+  return `jarvis-notification-seen-v1:${appState.sessionId}`;
+}
+
+function notificationSeenIds() {
+  try {
+    const value = JSON.parse(localStorage.getItem(notificationSeenKey()) || "[]");
+    return new Set(Array.isArray(value) ? value.filter((item) => typeof item === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function notificationIdentity(item) {
+  return firstText(item, ["notification_id", "id"], "");
+}
+
+function notificationLabel(item) {
+  const event = firstText(item, ["event"], "notification");
+  if (event === "system-alert") return "SYSTEM MONITOR";
+  if (event === "reminder") return "AGENDA";
+  if (event === "upcoming") return "PRÓXIMAMENTE";
+  if (event === "pro-job") return "ENCARGOS PRO";
+  if (event === "conditional") return "AVISO POR CONDICIÓN";
+  if (event === "automation") return firstText(item, ["automation"], "AUTOMATIZACIÓN").toUpperCase();
+  return "JARVIS";
+}
+
+function renderNotificationCenter() {
+  if (!elements.notificationList) return;
+  const seen = notificationSeenIds();
+  const currentIds = new Set(appState.notifications.map(notificationIdentity).filter(Boolean));
+  const unseen = [...currentIds].filter((identifier) => !seen.has(identifier)).length;
+  elements.notificationCount.hidden = unseen === 0;
+  elements.notificationCount.textContent = unseen > 99 ? "99+" : String(unseen);
+  elements.notificationCenterButton.classList.toggle("has-notifications", unseen > 0);
+  elements.notificationCenterButton.setAttribute(
+    "aria-label",
+    unseen ? `Abrir notificaciones, ${unseen} nuevas` : "Abrir notificaciones",
+  );
+  elements.notificationCenterStatus.textContent = unseen
+    ? `${unseen} AVISO${unseen === 1 ? " NUEVO" : "S NUEVOS"}`
+    : appState.notifications.length
+      ? `${appState.notifications.length} AVISO${appState.notifications.length === 1 ? "" : "S"} EN LAS ÚLTIMAS 24H`
+      : "SIN AVISOS NUEVOS";
+  elements.notificationList.replaceChildren();
+  if (!appState.notifications.length) {
+    const empty = document.createElement("div");
+    empty.className = "notification-empty";
+    const glyph = document.createElement("span");
+    glyph.setAttribute("aria-hidden", "true");
+    glyph.textContent = "◇";
+    const heading = document.createElement("strong");
+    heading.textContent = "Todo está en calma";
+    const detail = document.createElement("p");
+    detail.textContent = "Los nuevos avisos aparecerán aquí sin interrumpir el chat.";
+    empty.append(glyph, heading, detail);
+    elements.notificationList.append(empty);
+    return;
+  }
+  for (const item of [...appState.notifications].reverse()) {
+    const card = document.createElement("article");
+    card.className = `notification-card${seen.has(notificationIdentity(item)) ? "" : " is-new"}`;
+    const meta = document.createElement("div");
+    meta.className = "notification-card-meta";
+    const source = document.createElement("span");
+    source.textContent = notificationLabel(item);
+    const date = document.createElement("time");
+    const created = firstText(item, ["created_at", "due_at"], "");
+    date.textContent = formatDeckDate(created);
+    if (created) date.dateTime = created;
+    meta.append(source, date);
+    const message = document.createElement("p");
+    message.textContent = firstText(
+      item,
+      ["title", "message"],
+      "Jarvis registró un aviso sin descripción.",
+    );
+    card.append(meta, message);
+    if (["/organizer#proHistory", "/organizer#conditionalReminders", "/organizer?brief=1", "/mail"].includes(item.url)) {
+      const link = document.createElement("a");
+      link.className = "notification-card-link";
+      link.href = item.url;
+      link.textContent = item.url === "/mail" ? "Ver correos" : "Ver en Mi día";
+      card.append(link);
+    }
+    elements.notificationList.append(card);
+  }
+}
+
+function openNotificationCenter() {
+  const ids = appState.notifications.map(notificationIdentity).filter(Boolean);
+  try {
+    localStorage.setItem(notificationSeenKey(), JSON.stringify(ids));
+  } catch {
+    // The panel still works when private browsing blocks local storage.
+  }
+  renderNotificationCenter();
+  if (!elements.notificationCenterDialog.open) elements.notificationCenterDialog.showModal();
 }
 
 function setDefaultReminderDue() {
@@ -1594,6 +1747,7 @@ function showRemoteAuthentication() {
 
 function requireRemoteUnlock(message = "") {
   if (!appState.remote) return;
+  if (appState.handsFree) disableHandsFreeMode(false);
   cancelActiveClientWork();
   stopSpeaking();
   appState.remoteAuthenticated = false;
@@ -1618,6 +1772,10 @@ async function finishRemoteUnlock(device) {
   elements.networkMode.innerHTML =
     '<i class="online-indicator"></i> TAILNET // PASSKEY // SECURE';
   notifyNative("onConnectionState", "ready", "Enlace privado autenticado");
+  if (new URLSearchParams(location.search).get("return_share") === "1") {
+    location.replace("/organizer?shared=1");
+    return;
+  }
   startCore();
   await restoreRemoteSession();
 }
@@ -1838,8 +1996,15 @@ function handleAction(action) {
     elements.monitorFocus.textContent = `VISION // ${monitorCount} DISPLAYS`;
   }
   if (action?.requires_confirmation && action.action_id) {
+    const isDesktop = action.name === "desktop.pro";
+    const isPro = isDesktop || action.name === "dev.codex_task";
     const riskLabels = { low: "BAJO", medium: "MEDIO", high: "ALTO", blocked: "BLOQUEADO" };
     appState.pendingAction = action;
+    document.body.classList.toggle("pro-offer", isPro);
+    if (isPro) elements.actionConfirmation.closest(".conversation-panel").removeAttribute("aria-hidden");
+    elements.approveActionButton.textContent = isDesktop ? "Autorizar encargo" : isPro
+      ? (proSelected ? "Confirmar encargo" : "Activar Pro y ejecutar")
+      : "CONFIRMAR";
     elements.actionDescription.textContent = action.description || action.name || "Acción pendiente";
     elements.actionRisk.textContent = `RIESGO ${riskLabels[action.risk] || "MEDIO"}`;
     const dialogOptions = action.details?.dialog_options;
@@ -1882,6 +2047,11 @@ function handleAction(action) {
     return;
   }
   appState.pendingAction = null;
+  document.body.classList.remove("pro-offer");
+  if (document.body.classList.contains("mobile-chat-hidden")) {
+    elements.actionConfirmation.closest(".conversation-panel").setAttribute("aria-hidden", "true");
+  }
+  elements.approveActionButton.textContent = "CONFIRMAR";
   elements.dialogChoiceButtons.replaceChildren();
   elements.dialogChoiceButtons.hidden = true;
   elements.approveActionButton.hidden = false;
@@ -1893,6 +2063,9 @@ function handleAction(action) {
 async function decideAction(approve, choice = null, remember = false) {
   const pending = appState.pendingAction;
   if (!pending) return;
+  const startingDesktop = approve === true && pending.name === "desktop.pro";
+  const startingPro = startingDesktop || (approve === true && pending.name === "dev.codex_task");
+  if (startingPro) choice = startingDesktop ? "autorizar-escritorio" : "activar-pro";
   if (appState.streaming) cancelActiveClientWork();
   stopSpeaking();
   appState.busy = true;
@@ -1903,6 +2076,14 @@ async function decideAction(approve, choice = null, remember = false) {
     button.disabled = true;
   }
   setVisualState("thinking", approve ? "Ejecutando acción confirmada" : "Cancelando acción");
+  if (startingPro) {
+    proStatusVersion += 1;
+    proRunning = true;
+    if (startingDesktop) desktopProgress = "Iniciando encargo de escritorio";
+    renderProMode();
+    elements.actionConfirmation.hidden = true;
+    document.body.classList.remove("pro-offer");
+  }
   try {
     const response = await cancellableFetch("/api/actions/decision", {
       method: "POST",
@@ -1917,17 +2098,31 @@ async function decideAction(approve, choice = null, remember = false) {
     });
     if (!response.ok) throw new Error(await readError(response));
     const payload = await response.json();
-    if (payload.action) handleAction(payload.action);
+    handleAction(payload.action);
+    if (startingPro) {
+      proRunning = false;
+      renderProMode();
+    }
     addMessage("jarvis", payload.response, "JARVIS // ACTION ENGINE", {
       traceId: payload.trace_id,
+      action: payload.action,
     });
+    if (startingPro && document.body.classList.contains("mobile-chat-hidden")) {
+      showToast(payload.response.slice(0, 200), 8000);
+    }
     await speak(payload.response);
   } catch (error) {
     if (error.name === "AbortError") return;
+    if (startingPro) handleAction(pending);
     appState.busy = false;
     setVisualState("error", "No pude procesar la confirmación");
     showToast(error.message, 6000);
   } finally {
+    if (startingPro) {
+      proRunning = false;
+      renderProMode();
+      void refreshProStatus();
+    }
     elements.approveActionButton.disabled = false;
     elements.rememberActionButton.disabled = false;
     elements.rejectActionButton.disabled = false;
@@ -1936,6 +2131,116 @@ async function decideAction(approve, choice = null, remember = false) {
     }
   }
 }
+
+const proButton = document.querySelector("#proTaskButton");
+const proLocationButton = document.querySelector("#proLocationButton");
+const proStatus = document.querySelector("#proStatus");
+const proStopButton = document.querySelector("#stopProButton");
+const desktopProHelp = document.querySelector("#desktopProHelp");
+let proSelected = sessionStorage.getItem("jarvis-pro-selected") === "true";
+let proLocation = sessionStorage.getItem("jarvis-pro-location") || "";
+let proRunning = false;
+let desktopProgress = "";
+let proStatusVersion = 0;
+
+function renderProMode() {
+  document.documentElement.classList.toggle("jarvis-pro", proSelected || proRunning);
+  proButton.setAttribute("aria-pressed", String(proSelected || proRunning));
+  proButton.disabled = proRunning;
+  proButton.querySelector("small").textContent = proSelected ? "Volver a Base" : "Activar Terra";
+  proLocationButton.hidden = !proSelected;
+  desktopProHelp.hidden = !proSelected || proRunning;
+  proLocationButton.disabled = proRunning;
+  document.querySelector("#proLocationHint").textContent = proLocation || "Elige la carpeta de trabajo";
+  proStatus.hidden = !proRunning;
+  proStatus.textContent = desktopProgress || "Jarvis Pro está trabajando";
+  proStopButton.textContent = desktopProgress ? "Detener escritorio" : "Detener encargo";
+  proStopButton.hidden = !proRunning;
+}
+
+async function refreshProStatus() {
+  const version = ++proStatusVersion;
+  try {
+    const session = encodeURIComponent(appState.sessionId);
+    const response = await fetch(`/api/pro?session_id=${session}`, { cache: "no-store" });
+    if (!response.ok) return;
+    const status = await response.json();
+    if (version !== proStatusVersion) return;
+    proRunning = status.active || status.desktop?.active;
+    desktopProgress = status.desktop?.progress || "";
+    renderProMode();
+  } catch {
+    // Keep the last confirmed state while the network reconnects.
+  }
+}
+
+const proTaskDialog = document.querySelector("#proTaskDialog");
+const proTaskForm = document.querySelector("#proTaskForm");
+const proLocationError = document.querySelector("#proLocationError");
+proButton.addEventListener("click", () => {
+  if (appState.busy && !appState.pendingAction) {
+    showToast("Espera a que Jarvis termine esta respuesta.");
+    return;
+  }
+  proSelected = !proSelected;
+  sessionStorage.setItem("jarvis-pro-selected", String(proSelected));
+  if (!proSelected && appState.pendingAction?.name === "dev.codex_task") {
+    void decideAction(false);
+  }
+  renderProMode();
+});
+proLocationButton.addEventListener("click", () => {
+  proTaskForm.elements.project.value = proLocation;
+  proLocationError.textContent = "";
+  proTaskDialog.showModal();
+});
+document.querySelector("#closeProTaskButton").addEventListener("click", () => {
+  proTaskDialog.close();
+});
+proTaskForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type="submit"]');
+  submit.disabled = true;
+  proLocationError.textContent = "";
+  try {
+    const result = await postJson("/api/pro/location", {
+      project: form.elements.project.value.trim(),
+    });
+    if (!proTaskDialog.open) return;
+    if (result.project !== proLocation && appState.pendingAction?.name === "dev.codex_task") {
+      void decideAction(false);
+    }
+    proLocation = result.project;
+    sessionStorage.setItem("jarvis-pro-location", proLocation);
+    proTaskDialog.close();
+    renderProMode();
+    showToast("Ubicación guardada. Dime por voz o chat qué quieres que prepare.");
+  } catch (error) {
+    proLocationError.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+proStopButton.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const status = await postJson("/api/pro/stop", { session_id: appState.sessionId });
+    showToast(status.stopped ? "Solicité detener Pro." : "El encargo Pro ya terminó.");
+    await refreshProStatus();
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+desktopProHelp.addEventListener("click", () => {
+  addMessage("jarvis",
+    'Di «usa control visual en "Título exacto de la ventana" para…». También puedes elegir la carpeta del PDF y pedirme un borrador en Word. Te mostraré qué vas a autorizar.',
+  );
+});
+renderProMode();
 
 function connectStateSocket() {
   if (appState.socket || (appState.remote && !appState.remoteAuthenticated)) return;
@@ -2021,9 +2326,44 @@ function finishSpeaking() {
   appState.speaking = false;
   appState.busy = Boolean(appState.streaming);
   setVisualState(
-    appState.handsFree ? "standby" : "ready",
-    appState.handsFree ? "Di “Jarvis” para activarme" : "Mantén pulsado el núcleo para hablar",
+    appState.handsFree ? (ambientActive() ? "listening" : "standby") : "ready",
+    appState.handsFree ? ambientHint() : "Mantén pulsado el núcleo para hablar",
   );
+}
+
+let ambientUntil = 0;
+let ambientTimer;
+let ambientClose = Promise.resolve();
+const ambientActive = () => Date.now() < ambientUntil;
+const ambientHint = () => ambientActive() ? "Conversación activa · sigue hablando" : "Di “Jarvis” para activarme";
+
+function updateAmbientConversation(state, seconds = 0) {
+  window.clearTimeout(ambientTimer);
+  if (state !== "conversation") ambientUntil = 0;
+  else if (seconds > 0) ambientUntil = Date.now() + seconds * 1000;
+  if (!appState.handsFree) return;
+  elements.handsFreeButton.querySelector("small").textContent = ambientHint();
+  if (ambientActive()) {
+    ambientTimer = window.setTimeout(() => {
+      updateAmbientConversation("standby");
+      if (!appState.busy && !microphone.capturing) setVisualState("standby", ambientHint());
+    }, Math.max(0, ambientUntil - Date.now()));
+  }
+}
+
+async function renewAmbientAfterPlayback(token, signal) {
+  if (!appState.handsFree) return;
+  try {
+    const response = await fetch("/api/voice/ambient/playback", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: appState.sessionId, token }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
+    });
+    if (response.ok && appState.handsFree && !signal.aborted) {
+      const result = await response.json();
+      updateAmbientConversation(result.active ? "conversation" : "standby", result.seconds);
+    }
+  } catch { /* The server's original timeout still applies on older or offline clients. */ }
 }
 
 function stopSpeaking() {
@@ -2090,7 +2430,7 @@ function speakWithBrowser(text) {
   }
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "es-ES";
-  utterance.rate = 1.2;
+  utterance.rate = appState.remote ? 1.28 : 1.2;
   utterance.pitch = 0.92;
   utterance.volume = 0.96;
   const voice = chooseSpanishVoice();
@@ -2185,7 +2525,8 @@ async function speak(text, preparedAudio = null) {
       audio.pause();
       audio.src = appState.audioUrl;
       audio.volume = 1;
-      audio.playbackRate = 1;
+      audio.playbackRate = appState.remote ? 1.03 : 1;
+      audio.preservesPitch = true;
       appState.audioPlayer = audio;
       audio.onended = () => {
         URL.revokeObjectURL(appState.audioUrl);
@@ -2253,6 +2594,7 @@ async function sendText(message) {
         message: cleanMessage,
         session_id: appState.sessionId,
         attachment_ids: readyAttachments.map(attachmentId),
+        pro_project: proSelected ? proLocation : null,
       }),
     });
     if (generation !== appState.operationGeneration) return;
@@ -2417,7 +2759,7 @@ class LocalMicrophone {
         this.totalSamples = this.preRollSamples;
         this.silenceSamples = 0;
         if (!interruptionMode) {
-          setVisualState("listening", "Detectando frase de activación");
+          setVisualState("listening", ambientActive() ? "Te escucho" : "Detectando frase de activación");
         }
       }
       return;
@@ -2554,6 +2896,7 @@ async function sendInterruption(blob) {
       if (appState.streaming) cancelActiveClientWork();
       interrupted = true;
       stopSpeaking();
+      if (payload.ambient_ended) updateAmbientConversation("ended");
       setVisualState("ready", "Respuesta interrumpida por voz");
       showToast("De acuerdo. He dejado de hablar.");
     }
@@ -2580,6 +2923,10 @@ async function sendUtterance(blob, wakeMode, interruptOnly = false) {
   form.append("session_id", appState.sessionId);
   form.append("wake_mode", String(wakeMode));
   form.append("wake_fast", String(localStorage.getItem("jarvis-wake-mode") === "light"));
+  if (proSelected) {
+    form.append("pro_mode", "true");
+    form.append("pro_project", proLocation);
+  }
   const generation = appState.operationGeneration;
   try {
     const payload = await receiveAssistantStream(
@@ -2593,7 +2940,7 @@ async function sendUtterance(blob, wakeMode, interruptOnly = false) {
     if (generation !== appState.operationGeneration) return;
     if (!payload.transcript) {
       appState.busy = false;
-      setVisualState("standby", "No detecté una frase clara");
+      setVisualState(wakeMode && ambientActive() ? "listening" : "standby", "No detecté una frase clara");
       notifyNative("onVoiceState", "idle", "No detecté una frase clara");
       return;
     }
@@ -2753,8 +3100,19 @@ window.addEventListener("keyup", (keyboardEvent) => {
 });
 
 function disableHandsFreeMode(updateVisualState = true) {
+  const wasActive = appState.handsFree;
   microphone.disableHandsFree();
   appState.handsFree = false;
+  updateAmbientConversation("ended");
+  if (wasActive) {
+    cancelActiveClientWork();
+    stopSpeaking();
+    ambientClose = fetch("/api/voice/ambient/close", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: appState.sessionId }),
+      keepalive: true, signal: AbortSignal.timeout(2500),
+    }).catch(() => {});
+  }
   elements.handsFreeButton.setAttribute("aria-pressed", "false");
   elements.handsFreeButton.querySelector("small").textContent = "Di “Jarvis”";
   elements.footerHint.textContent = "PULSA Y MANTÉN PARA HABLAR // ESPACIO TAMBIÉN FUNCIONA";
@@ -2775,12 +3133,13 @@ elements.handsFreeButton.addEventListener("click", async () => {
     try {
       stopSpeaking();
       elements.handsFreeButton.disabled = true;
+      await ambientClose;
       await microphone.enableHandsFree();
       appState.handsFree = true;
       elements.handsFreeButton.setAttribute("aria-pressed", "true");
-      elements.handsFreeButton.querySelector("small").textContent = "Escuchando “Jarvis”";
+      elements.handsFreeButton.querySelector("small").textContent = ambientHint();
       elements.footerHint.textContent = "MODO AMBIENTAL // MICRÓFONO VISIBLE Y CONTROLADO";
-      showToast("Modo ambiental activo. Solo cada frase terminada se envía al núcleo privado de Jarvis.");
+      showToast("Di «Jarvis» una vez y sigue hablando. Di «deja de escuchar» para cerrar la conversación.");
     } catch (error) {
       microphone.disableHandsFree();
       setVisualState("error", "No pude activar el micrófono");
@@ -2810,6 +3169,15 @@ elements.textForm.addEventListener("submit", (event) => {
 
 elements.controlDeckButton.addEventListener("click", () => openControlDeck());
 elements.controlDeckCompactButton.addEventListener("click", () => openControlDeck());
+elements.notificationCenterButton.addEventListener("click", openNotificationCenter);
+elements.closeNotificationCenterButton.addEventListener("click", () => {
+  elements.notificationCenterDialog.close();
+});
+elements.notificationCenterDialog.addEventListener("click", (event) => {
+  if (event.target === elements.notificationCenterDialog) {
+    elements.notificationCenterDialog.close();
+  }
+});
 elements.closeControlDeckButton.addEventListener("click", closeControlDeck);
 elements.controlDeckDialog.addEventListener("close", () => {
   stopCamera();
@@ -2989,8 +3357,7 @@ elements.emergencyStopButton.addEventListener("click", async () => {
   cancelActiveClientWork();
   stopSpeaking();
   stopCamera();
-  microphone.disableHandsFree();
-  appState.handsFree = false;
+  disableHandsFreeMode(false);
   appState.busy = false;
   handleAction(null);
   setVisualState("standby", "Enviando parada de emergencia");
@@ -3013,6 +3380,23 @@ elements.emergencyStopButton.addEventListener("click", async () => {
 });
 
 let lastWaveformFrame = 0;
+let waveformWidth = 0;
+let waveformHeight = 0;
+let waveformRatio = 1;
+let waveformResizeObserver = null;
+
+function resizeWaveform() {
+  const canvas = elements.waveform;
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  waveformWidth = rect.width;
+  waveformHeight = rect.height;
+  waveformRatio = window.devicePixelRatio || 1;
+  const width = Math.floor(waveformWidth * waveformRatio);
+  const height = Math.floor(waveformHeight * waveformRatio);
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+}
 
 function drawWaveform(frameTime = performance.now()) {
   const waveformActive = microphone.capturing
@@ -3024,16 +3408,11 @@ function drawWaveform(frameTime = performance.now()) {
   }
   lastWaveformFrame = frameTime;
   const canvas = elements.waveform;
-  const rect = canvas.getBoundingClientRect();
-  const ratio = window.devicePixelRatio || 1;
-  if (canvas.width !== Math.floor(rect.width * ratio) || canvas.height !== Math.floor(rect.height * ratio)) {
-    canvas.width = Math.floor(rect.width * ratio);
-    canvas.height = Math.floor(rect.height * ratio);
-  }
   const context = canvas.getContext("2d");
-  context.setTransform(ratio, 0, 0, ratio, 0, 0);
-  context.clearRect(0, 0, rect.width, rect.height);
-  const center = rect.height / 2;
+  if (!waveformWidth || !waveformHeight) resizeWaveform();
+  context.setTransform(waveformRatio, 0, 0, waveformRatio, 0, 0);
+  context.clearRect(0, 0, waveformWidth, waveformHeight);
+  const center = waveformHeight / 2;
   const time = performance.now() / 1000;
   let audioData = null;
   if (microphone.analyser && microphone.ready) {
@@ -3041,8 +3420,8 @@ function drawWaveform(frameTime = performance.now()) {
     microphone.analyser.getByteTimeDomainData(audioData);
   }
   context.beginPath();
-  for (let x = 0; x <= rect.width; x += 2) {
-    const progress = x / rect.width;
+  for (let x = 0; x <= waveformWidth; x += 2) {
+    const progress = x / waveformWidth;
     let amplitude;
     if (audioData && (appState.visualState === "listening" || microphone.capturing)) {
       const index = Math.min(audioData.length - 1, Math.floor(progress * audioData.length));
@@ -3058,7 +3437,7 @@ function drawWaveform(frameTime = performance.now()) {
     if (x === 0) context.moveTo(x, y);
     else context.lineTo(x, y);
   }
-  const gradient = context.createLinearGradient(0, 0, rect.width, 0);
+  const gradient = context.createLinearGradient(0, 0, waveformWidth, 0);
   gradient.addColorStop(0, "rgba(255, 54, 88, 0)");
   gradient.addColorStop(0.28, "rgba(255, 54, 88, 0.72)");
   gradient.addColorStop(0.5, "rgba(232, 239, 255, 0.96)");
@@ -3094,21 +3473,79 @@ function updateClock() {
 function startNeuralField() {
   const canvas = elements.neuralField;
   if (!canvas) return;
-  const context = canvas.getContext("2d");
+  const context = canvas.getContext("2d", { alpha: true, desynchronized: true });
+  const staticLayer = document.createElement("canvas");
+  const staticContext = staticLayer.getContext("2d", { alpha: true });
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   let width = 0;
   let height = 0;
+  let ratio = 1;
+  let centerX = 0;
+  let centerY = 0;
+  let reach = 0;
+  let spokes = 16;
+  let rings = 10;
   let lastFrame = 0;
 
+  const drawStaticLayer = () => {
+    staticContext.setTransform(ratio, 0, 0, ratio, 0, 0);
+    staticContext.clearRect(0, 0, width, height);
+    staticContext.save();
+    staticContext.translate(centerX, centerY);
+    for (let spoke = 0; spoke < spokes; spoke += 1) {
+      const angle = -Math.PI / 2 + (spoke / spokes) * Math.PI * 2;
+      const endpointX = Math.cos(angle) * reach;
+      const endpointY = Math.sin(angle) * reach;
+      const gradient = staticContext.createLinearGradient(0, 0, endpointX, endpointY);
+      const secondary = spoke % 4 === 2;
+      gradient.addColorStop(0, secondary ? "rgba(39, 126, 255, 0.28)" : "rgba(255, 54, 88, 0.3)");
+      gradient.addColorStop(0.35, secondary ? "rgba(39, 126, 255, 0.12)" : "rgba(255, 54, 88, 0.13)");
+      gradient.addColorStop(1, "rgba(255, 54, 88, 0)");
+      staticContext.beginPath();
+      staticContext.moveTo(0, 0);
+      staticContext.lineTo(endpointX, endpointY);
+      staticContext.strokeStyle = gradient;
+      staticContext.lineWidth = secondary ? 0.8 : 0.65;
+      staticContext.stroke();
+    }
+    for (let ring = 2; ring <= Math.min(rings, 7); ring += 2) {
+      const radius = (ring / rings) * reach;
+      for (let spoke = 0; spoke < spokes; spoke += 4) {
+        const angle = -Math.PI / 2 + (spoke / spokes) * Math.PI * 2;
+        const x = Math.cos(angle) * radius;
+        const y = Math.sin(angle) * radius;
+        staticContext.beginPath();
+        staticContext.moveTo(x - 4, y);
+        staticContext.lineTo(x + 4, y);
+        staticContext.strokeStyle = "rgba(255, 231, 235, 0.16)";
+        staticContext.lineWidth = 0.7;
+        staticContext.stroke();
+      }
+    }
+    staticContext.restore();
+  };
+
   const resize = () => {
-    const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+    ratio = Math.min(window.devicePixelRatio || 1, 1.5);
     width = window.innerWidth;
     height = window.innerHeight;
     canvas.width = Math.floor(width * ratio);
     canvas.height = Math.floor(height * ratio);
+    staticLayer.width = Math.floor(width * ratio);
+    staticLayer.height = Math.floor(height * ratio);
     canvas.style.width = `${width}px`;
     canvas.style.height = `${height}px`;
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const orbBounds = elements.micButton?.getBoundingClientRect();
+    centerX = orbBounds ? orbBounds.left + orbBounds.width / 2 : width / 2;
+    centerY = orbBounds ? orbBounds.top + orbBounds.height / 2 : height * 0.46;
+    reach = Math.hypot(
+      Math.max(centerX, width - centerX),
+      Math.max(centerY, height - centerY),
+    ) * 1.08;
+    spokes = width < 680 ? 12 : 16;
+    rings = width < 680 ? 7 : 10;
+    drawStaticLayer();
   };
 
   const draw = (time = 0) => {
@@ -3126,37 +3563,18 @@ function startNeuralField() {
     }
     lastFrame = time;
     context.clearRect(0, 0, width, height);
-    const orbBounds = elements.micButton?.getBoundingClientRect();
-    const centerX = orbBounds ? orbBounds.left + orbBounds.width / 2 : width / 2;
-    const centerY = orbBounds ? orbBounds.top + orbBounds.height / 2 : height * 0.46;
-    const reach = Math.hypot(
-      Math.max(centerX, width - centerX),
-      Math.max(centerY, height - centerY),
-    ) * 1.08;
-    const spokes = width < 680 ? 12 : 16;
-    const rings = width < 680 ? 7 : 10;
     const rotation = reducedMotion ? 0 : Math.sin(time / 9000) * 0.018;
 
     context.save();
     context.translate(centerX, centerY);
     context.rotate(rotation);
+    context.translate(-centerX, -centerY);
+    context.drawImage(staticLayer, 0, 0, width, height);
+    context.restore();
 
-    for (let spoke = 0; spoke < spokes; spoke += 1) {
-      const angle = -Math.PI / 2 + (spoke / spokes) * Math.PI * 2;
-      const endpointX = Math.cos(angle) * reach;
-      const endpointY = Math.sin(angle) * reach;
-      const gradient = context.createLinearGradient(0, 0, endpointX, endpointY);
-      const secondary = spoke % 4 === 2;
-      gradient.addColorStop(0, secondary ? "rgba(39, 126, 255, 0.28)" : "rgba(255, 54, 88, 0.3)");
-      gradient.addColorStop(0.35, secondary ? "rgba(39, 126, 255, 0.12)" : "rgba(255, 54, 88, 0.13)");
-      gradient.addColorStop(1, "rgba(255, 54, 88, 0)");
-      context.beginPath();
-      context.moveTo(0, 0);
-      context.lineTo(endpointX, endpointY);
-      context.strokeStyle = gradient;
-      context.lineWidth = secondary ? 0.8 : 0.65;
-      context.stroke();
-    }
+    context.save();
+    context.translate(centerX, centerY);
+    context.rotate(rotation);
 
     for (let ring = 1; ring <= rings; ring += 1) {
       const radius = (ring / rings) * reach;
@@ -3199,26 +3617,14 @@ function startNeuralField() {
     }
 
     context.shadowBlur = 0;
-    for (let ring = 2; ring <= Math.min(rings, 7); ring += 2) {
-      const radius = (ring / rings) * reach;
-      for (let spoke = 0; spoke < spokes; spoke += 4) {
-        const angle = -Math.PI / 2 + (spoke / spokes) * Math.PI * 2;
-        const x = Math.cos(angle) * radius;
-        const y = Math.sin(angle) * radius;
-        context.beginPath();
-        context.moveTo(x - 4, y);
-        context.lineTo(x + 4, y);
-        context.strokeStyle = "rgba(255, 231, 235, 0.16)";
-        context.lineWidth = 0.7;
-        context.stroke();
-      }
-    }
     context.restore();
     if (!reducedMotion) window.requestAnimationFrame(draw);
   };
 
   resize();
   window.addEventListener("resize", resize, { passive: true });
+  window.addEventListener("load", resize, { once: true });
+  document.fonts?.ready.then(resize).catch(() => {});
   draw();
 }
 
@@ -3232,6 +3638,8 @@ if ("serviceWorker" in navigator) {
 }
 
 function startCore() {
+  void loadProContinuation();
+  void refreshProStatus();
   if (appState.initialized) {
     syncNativeConnectionState();
     connectStateSocket();
@@ -3242,10 +3650,42 @@ function startCore() {
   syncNativeConnectionState();
   refreshHealth();
   appState.healthTimer = window.setInterval(refreshHealth, 30000);
+  window.setInterval(() => {
+    if (proRunning || (!appState.remote && !document.hidden)) void refreshProStatus();
+  }, 3000);
   pollNotifications();
   appState.notificationTimer = window.setInterval(pollNotifications, 10000);
   connectStateSocket();
+  resizeWaveform();
+  if ("ResizeObserver" in window) {
+    waveformResizeObserver = new ResizeObserver(resizeWaveform);
+    waveformResizeObserver.observe(elements.waveform);
+  } else {
+    window.addEventListener("resize", resizeWaveform, { passive: true });
+  }
   drawWaveform();
+}
+
+let proContinuationLoading = false;
+async function loadProContinuation() {
+  const url = new URL(location.href);
+  const identifier = url.searchParams.get("resume_pro");
+  if (proContinuationLoading || !/^[a-f0-9]{32}$/.test(identifier || "")) return;
+  proContinuationLoading = true;
+  try {
+    const payload = await postJson("/api/pro/history/" + identifier + "/resume", {
+      session_id: appState.sessionId,
+      message: "Continúa lo pendiente a partir de los archivos actuales.",
+    });
+    handleAction(payload.action);
+    addMessage("jarvis", payload.response);
+    url.searchParams.delete("resume_pro");
+    history.replaceState(null, "", url);
+  } catch (error) {
+    showToast(error.message, 6000);
+  } finally {
+    proContinuationLoading = false;
+  }
 }
 
 updateClock();

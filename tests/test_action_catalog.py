@@ -28,11 +28,16 @@ def test_every_declared_action_has_a_catalog_entry(tmp_path: Path) -> None:
     expected = {
         name.value
         for name in ActionName
-        if name not in {ActionName.DIALOG_CHOOSE, ActionName.WORKFLOW_RUN}
+        if name not in {ActionName.DIALOG_CHOOSE, ActionName.WORKFLOW_RUN, ActionName.DESKTOP_PRO}
     }
 
     assert len(names) == len(expected)
     assert set(names) == expected
+
+
+def test_desktop_pro_cannot_be_selected_by_the_generic_action_catalog(tmp_path: Path) -> None:
+    with pytest.raises(ActionSecurityError):
+        catalog(tmp_path).prepare(ActionPlan(ActionName.DESKTOP_PRO, {"instruction": "haz clic"}))
 
 
 def test_capability_package_can_be_disabled_without_changing_base_catalog(tmp_path: Path) -> None:
@@ -106,7 +111,8 @@ def test_calendar_update_locks_cached_etag_and_codex_requires_exact_project(
         "reminders": [60],
     }
     action_catalog.capabilities = SimpleNamespace(
-        organizer=SimpleNamespace(resolve_google_event=lambda selector: event)
+        organizer=SimpleNamespace(resolve_google_event=lambda selector: event),
+        pro_project=lambda workspace, path: tmp_path / path,
     )
 
     calendar = action_catalog.prepare(
@@ -127,6 +133,7 @@ def test_calendar_update_locks_cached_etag_and_codex_requires_exact_project(
     assert calendar.arguments["etag"] == '"v1"'
     assert calendar.arguments["title"] == "Lab"
     assert codex.risk is ActionRisk.HIGH and codex.arguments["project"] == "notas"
+    assert codex.arguments["confirmed_project"] == str(tmp_path / "notas")
     with pytest.raises(ActionSecurityError):
         action_catalog.prepare(
             ActionPlan(

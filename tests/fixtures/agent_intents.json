@@ -26,7 +26,7 @@
   {"text": "Crea en Appa un proyecto llamado Portafolio profesional", "tool": "project.create"},
   {"text": "¿Qué tengo en la agenda hoy?", "tool": "calendar.list"},
   {"text": "Agenda una reunión para mañana a las diez", "tool": "calendar.create"},
-  {"text": "Guarda esta idea rápida en mi inbox de Appa", "tool": "inbox.capture"},
+  {"text": "Guarda esta idea rápida en mi inbox de Appa", "tool": "inbox.capture", "kind": "ClarificationNeeded", "note": "La capacidad relevante es inbox.capture, pero falta el contenido de la idea."},
   {"text": "¿Tengo alguna sesión de concentración activa?", "tool": "focus.status"},
   {"text": "Comienza un focus de veinticinco minutos para estudiar", "tool": "focus.start"},
   {"text": "Dame un resumen completo de mi día usando Appa", "tool": "appa.briefing"},

@@ -22,7 +22,9 @@ from jarvis.main import create_app
 
 
 async def main():
-    dist = PROJECT_ROOT.parent / "appa" / "dist"
+    dist = PROJECT_ROOT / "appa" / "dist"
+    if not dist.is_dir():
+        dist = PROJECT_ROOT.parent / "appa" / "dist"
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]

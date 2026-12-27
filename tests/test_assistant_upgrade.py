@@ -56,6 +56,26 @@ def test_notification_survives_restart_and_requires_correct_session_ack(tmp_path
     assert restarted.pending("phone") == []
 
 
+def test_notification_center_keeps_acknowledged_items_for_only_24_hours(tmp_path):
+    store = NotificationStore(tmp_path / "notifications.db")
+    first = store.publish("phone", {"event": "reminder", "id": "r1", "title": "Primero"})
+    store.acknowledge("phone", [first["notification_id"]])
+
+    recent = store.recent("phone")
+    assert [item["title"] for item in recent] == ["Primero"]
+    assert recent[0]["acknowledged"] is True
+
+    with store.connect() as db:
+        db.execute(
+            "UPDATE notifications SET created=? WHERE id=?",
+            (time.time() - NotificationStore.RETENTION_SECONDS - 1, first["notification_id"]),
+        )
+
+    assert store.recent("phone") == []
+    with store.connect() as db:
+        assert db.execute("SELECT count(*) FROM notifications").fetchone()[0] == 0
+
+
 @pytest.mark.asyncio
 async def test_slow_websocket_never_blocks_commands():
     hub = StateHub()
@@ -287,6 +307,7 @@ async def test_proactive_briefing_is_once_per_day_even_after_restart(tmp_path):
     config = settings(tmp_path)
     suite = CapabilitySuite(config)
     suite.preferences.save(Preferences(proactive=True, briefing_hour=0, quiet_start=0, quiet_end=0))
+    suite.automations.save(rule_id="morning-briefing", name="Resumen diario", kind="daily_briefing", hour=0)
     suite.outbox.register("phone")
     suite.briefing = AsyncMock(return_value={"summary": "Tareas de hoy"})
     await suite._proactive_tick()

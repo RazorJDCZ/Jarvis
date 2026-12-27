@@ -108,6 +108,11 @@ def mail_router(service, require_local, web_dir):
             raise HTTPException(404, "El correo ya no está disponible")
         return item
 
+    @router.get("/api/mail/items/{identifier}")
+    async def read_item(identifier: str):
+        item = find(identifier)
+        return {key: item[key] for key in ("subject", "sender", "email", "received", "body", "url")}
+
     @router.patch("/api/mail/items/{identifier}")
     async def update(request: Request, identifier: str, payload: MailUpdate):
         require_local(request)

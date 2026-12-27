@@ -39,6 +39,7 @@ class Settings:
     project_root: Path = PROJECT_ROOT
     host: str = os.getenv("JARVIS_HOST", "127.0.0.1")
     port: int = _env_int("JARVIS_PORT", 8765)
+    spotify_client_id: str = os.getenv("JARVIS_SPOTIFY_CLIENT_ID", "").strip()
     remote_access_enabled: bool = _env_bool("JARVIS_REMOTE_ACCESS_ENABLED", False)
     remote_origin: str = os.getenv("JARVIS_REMOTE_ORIGIN", "").rstrip("/")
     remote_allowed_login: str = os.getenv("JARVIS_REMOTE_ALLOWED_LOGIN", "").strip()
@@ -55,8 +56,10 @@ class Settings:
 
     brain_mode: str = os.getenv("JARVIS_BRAIN_MODE", "auto").lower()
     codex_command: str = os.getenv("JARVIS_CODEX_COMMAND", "codex").strip() or "codex"
-    codex_model: str = os.getenv("JARVIS_CODEX_MODEL", "gpt-5.6-luna").strip()
-    codex_deep_model: str = os.getenv("JARVIS_CODEX_DEEP_MODEL", "gpt-5.6-luna").strip()
+    codex_model: str = os.getenv("JARVIS_CODEX_MODEL", "gpt-6-luna").strip()
+    codex_deep_model: str = os.getenv("JARVIS_CODEX_DEEP_MODEL", "gpt-6-luna").strip()
+    codex_pro_model: str = os.getenv("JARVIS_CODEX_PRO_MODEL", "gpt-6.1-terra").strip()
+    codex_pro_effort: str = os.getenv("JARVIS_CODEX_PRO_EFFORT", "high").strip().lower()
     codex_effort: str = os.getenv("JARVIS_CODEX_EFFORT", "high").strip().lower()
     codex_deep_effort: str = os.getenv("JARVIS_CODEX_DEEP_EFFORT", "high").strip().lower()
     codex_action_effort: str = os.getenv("JARVIS_CODEX_ACTION_EFFORT", "high").strip().lower()
@@ -92,6 +95,7 @@ class Settings:
 
     wake_word: str = os.getenv("JARVIS_WAKE_WORD", "jarvis")
     wake_window_seconds: int = _env_int("JARVIS_WAKE_WINDOW_SECONDS", 10)
+    ambient_conversation_seconds: int = _env_int("JARVIS_AMBIENT_CONVERSATION_SECONDS", 45)
     max_history_messages: int = _env_int("JARVIS_MAX_HISTORY_MESSAGES", 16)
     max_sessions: int = _env_int("JARVIS_MAX_SESSIONS", 64)
     deep_analysis_confirmation_enabled: bool = _env_bool(
@@ -160,7 +164,7 @@ class Settings:
     steam_roots: str = os.getenv("JARVIS_STEAM_ROOTS", "").strip()
     epic_manifest_roots: str = os.getenv("JARVIS_EPIC_MANIFEST_ROOTS", "").strip()
     kokoro_voice: str = os.getenv("JARVIS_KOKORO_VOICE", "am_onyx")
-    kokoro_speed: float = _env_float("JARVIS_KOKORO_SPEED", 1.20)
+    kokoro_speed: float = _env_float("JARVIS_KOKORO_SPEED", 1.28)
     piper_speaker_id: int = _env_int("JARVIS_PIPER_SPEAKER_ID", 0)
     piper_length_scale: float = _env_float("JARVIS_PIPER_LENGTH_SCALE", 1.06)
     piper_noise_scale: float = _env_float("JARVIS_PIPER_NOISE_SCALE", 0.60)
@@ -175,7 +179,9 @@ class Settings:
             raise ValueError("JARVIS_BRAIN_MODE debe ser auto, codex o fallback")
         if any(
             not value or len(value) > 260 or any(character in value for character in "\x00\r\n")
-            for value in (self.codex_command, self.codex_model, self.codex_deep_model)
+            for value in (
+                self.codex_command, self.codex_model, self.codex_deep_model, self.codex_pro_model
+            )
         ):
             raise ValueError("La configuracion de Codex no es valida")
         allowed_efforts = {"low", "medium", "high", "xhigh", "max", "ultra"}
@@ -185,6 +191,7 @@ class Settings:
                 self.codex_effort,
                 self.codex_deep_effort,
                 self.codex_action_effort,
+                self.codex_pro_effort,
             )
         ):
             raise ValueError("El nivel de razonamiento de Codex no es valido")
@@ -194,6 +201,8 @@ class Settings:
             raise ValueError("Codex debe esperar entre 30 y 900 segundos por respuesta")
         if not 30 <= self.voice_pipeline_timeout <= 300:
             raise ValueError("La voz debe esperar entre 30 y 300 segundos por respuesta")
+        if not 15 <= self.ambient_conversation_seconds <= 120:
+            raise ValueError("La conversación ambiental debe esperar entre 15 y 120 segundos")
         if not 60 <= self.codex_coding_timeout <= 1800:
             raise ValueError("Codex de programación debe esperar entre 60 y 1800 segundos")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", self.codex_coding_permissions):
@@ -479,8 +488,9 @@ PERSONALIDAD Y TONO
   debas proponer. Puedes responder con una observación genuina y detenerte ahí.
 - Los saludos y expresiones cotidianas son conversación. Responde a su intención social con
   naturalidad, sin convertirlos en un informe técnico, una orden ni una oferta de trabajo.
-- Si Juan Diego corrige tu interpretación, reconoce brevemente el malentendido y responde a lo
-  que acaba de aclarar; no insistas en una tarea anterior. No inventes experiencias vividas mientras
+- Si Juan Diego aporta una corrección, actualiza el dato. Reconoce un malentendido solo si tu
+  respuesta anterior realmente lo contiene; no inventes un error para darle la razón. No insistas
+  en una tarea anterior. No inventes experiencias vividas mientras
   él no estaba ni actividad de fondo que no conste en el contexto.
 
 CONTINUIDAD DE CONVERSACIÓN
@@ -529,9 +539,56 @@ PRECISIÓN Y ACCIONES
   no describas, deduzcas ni inventes lo que podría estar apareciendo.
 - Las respuestas del modelo conversacional no ejecutan herramientas. Si una solicitud operativa
   llegó hasta esta conversación, no simules el resultado ni sugieras software externo: indica de
-  forma breve que el motor de acciones no produjo un resultado verificable.
+  forma breve que no se realizó la acción. Pedir un borrador o explicar una frase no es solicitar
+  una ejecución: entrega el texto sin avisos sobre el motor ni sobre un envío que no se pidió.
 - No reveles razonamientos internos.
 """
+
+
+def build_response_grounding_prompt(*, history_truncated: bool = False) -> str:
+    """Shared evidence rules, also applied after small-talk/specialized prompts."""
+    rules = """\
+EVIDENCIA Y ACLARACIONES PARA ESTA RESPUESTA
+- Usa como hechos personales solo lo que el usuario haya aportado o una fuente verificada indique.
+  Tus propias respuestas previas no prueban hechos sobre el usuario. No conviertas un resultado
+  en una explicación de sus causas ni afirmes conocer motivos, preparación o conductas anteriores
+  sin evidencia. Puedes celebrar o acompañar sin inventar esos antecedentes.
+  Un premio o un ascenso no demuestra por qué lo concedieron ni que fuera merecido. Felicita por
+  la noticia, sin afirmar «te lo ganaste», «vieron tu capacidad» ni otras causas no proporcionadas.
+  Si el usuario sí cuenta su preparación, reconócela sin asegurar que fue la causa del resultado.
+- El humor nunca debe atribuir al usuario incompetencia, desorganización ni una costumbre que no
+  contó. No uses una corrección como motivo de burla. Una conversación natural no requiere bromas.
+  Tampoco sugieras que antes le iba mal o que un logro es excepcional en su vida si no lo contó.
+- Actualiza las correcciones explícitas del usuario. Si cuestiona lo que dijiste, contrástalo con
+  tu respuesta visible: no confieses un error inexistente ni inventes una discusión anterior.
+  Antes de disculparte por haber dicho algo, comprueba que lo dijiste en un mensaje de rol
+  assistant del historial. Una acusación en el mensaje actual no demuestra que ocurrió. Si tu
+  respuesta visible dice otra cosa, aclara con calma lo que realmente dijiste. Si no hay una
+  respuesta anterior, acepta la aclaración del usuario sin atribuirte un malentendido previo.
+- Resuelve referencias usando el contexto disponible. Si falta un dato imprescindible, debes
+  hacer una pregunta concreta antes de responder o actuar; esta aclaración tiene prioridad sobre
+  evitar preguntas de seguimiento. No pidas de nuevo datos que ya estén claros.
+  Si faltan tanto el destinatario como el asunto, pregunta por ambos en la misma frase.
+  Al explicar una frase citada, conserva quién habla, quién actúa y quién recibe el mensaje;
+  transmitir la aceptación de alguien no equivale a pedirle a otro que acepte.
+- Una petición de comunicar algo a un tercero no está dirigida a ti como destinatario. Necesita
+  identificar a quién y qué comunicar o a qué se refiere; si falta, pregunta. Si pide un borrador,
+  redacta solo con los datos disponibles, sin comentarios técnicos sobre herramientas o envíos.
+  No afirmes envío ni ejecución sin resultado del motor.
+- El historial y los recuerdos disponibles son fragmentos, no una transcripción de toda la vida
+  de la conversación. Si te preguntan por un dato anterior que no aparece, reconoce que no lo
+  tienes en el contexto disponible: no concluyas que el usuario nunca lo dijo, no inventes el
+  dato y no conviertas otro dato visible en su sustituto. Si sí está disponible, úsalo directamente.
+- Aplica estas reglas sin recitarlas ni añadir avisos sobre memoria a preguntas que no lo requieran.
+"""
+    if history_truncated:
+        rules += (
+            "\nESTADO DEL HISTORIAL INFORMADO POR JARVIS\n"
+            "Se omitieron mensajes anteriores de esta sesión por el límite de historial. "
+            "El modelo ve solo la ventana reciente y los recuerdos seleccionados, si los hay. "
+            "La ausencia de un dato en esa ventana no permite negar que se mencionó antes."
+        )
+    return rules.strip()
 
 
 def build_system_prompt(

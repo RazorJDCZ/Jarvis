@@ -57,5 +57,8 @@ def test_supervisor_supports_a_graceful_desktop_shutdown() -> None:
     assert 'SUPERVISOR_SHUTDOWN = "supervisor.shutdown"' in supervisor
     assert 'SERVER_SHUTDOWN = "server.shutdown"' in supervisor
     assert "close_for_desktop_request" in supervisor
+    assert "appa_health(config, client)" in supervisor
+    assert '("offline" if appa_installed else "not-installed")' in supervisor
+    assert "appa_executable" not in supervisor
     assert 'settings.data_dir / "server.shutdown"' in server
     assert "server.should_exit = True" in server
