@@ -43,8 +43,8 @@ from jarvis.schemas import (
     VoiceResponse,
 )
 from jarvis.services.conversation import ConversationService
-from jarvis.services.delivery import DeliveryPlans
 from jarvis.services.day_assistant import DayAssistant
+from jarvis.services.delivery import DeliveryPlans
 from jarvis.services.feedback import FeedbackStore
 from jarvis.services.interruptions import VoiceInterruptionMatcher
 from jarvis.services.mail import MailService
@@ -60,6 +60,7 @@ from jarvis.services.remote_access import (
     RemoteIdentity,
 )
 from jarvis.services.spotify_api import spotify_router
+from jarvis.services.usage import ServiceUsage, UsageQuota, codex_buckets
 from jarvis.services.wake import WakeGate
 from jarvis.services.web_push import WebPush
 from jarvis.services.workflows import Workflows
@@ -107,12 +108,26 @@ def _header_host(value: str) -> str:
 def create_app(settings: Settings | None = None) -> FastAPI:
     config = settings or Settings()
     state_hub = StateHub()
+    usage = ServiceUsage(config.data_dir / "service-usage.sqlite3")
     codex_client = CodexAppServerClient(config) if config.brain_mode in {"auto", "codex"} else None
+    if codex_client is not None:
+        codex_client.usage = usage
+
+    async def read_codex_quota():
+        buckets = codex_buckets(await codex_client.rate_limits())
+        return {"buckets": buckets} if buckets else None
+
+    codex_quota = UsageQuota(read_codex_quota if codex_client else None, interval=60)
     brain = build_brain(config, codex_client)
     action_engine = ActionEngine(config, codex_client=codex_client)
     conversation = ConversationService(config, brain, action_engine)
     transcriber = WhisperTranscriber(config)
     tts = PiperTTS(config)
+    elevenlabs_quota = UsageQuota(tts.track_usage(usage), interval=120, unavailable_interval=300)
+    transcriber.usage = usage
+    conversation.usage = usage
+    conversation.verifier.usage = usage
+    action_engine.catalog.spotify.usage = usage
     wake_gate = WakeGate(
         config.wake_word, config.wake_window_seconds, config.max_sessions,
         conversation_seconds=config.ambient_conversation_seconds,
@@ -128,7 +143,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     organizer.day_assistant = DayAssistant(organizer)
     organizer.recovery = Recovery(config)
     organizer.push = WebPush(organizer, remote_access)
+    mail.usage = organizer.calendar.usage = organizer.push.usage = usage
     if action_engine.capabilities is not None:
+        capabilities = action_engine.capabilities
+        capabilities.weather.usage = capabilities.knowledge.usage = usage
+        capabilities.connectors.usage = usage
+        if capabilities.connectors.appa:
+            capabilities.connectors.appa.usage = usage
         organizer.delivery = DeliveryPlans(organizer)
         organizer.workflows = Workflows(organizer)
         action_engine.workflows = organizer.workflows
@@ -156,7 +177,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await transcriber._ensure_model()
                 await transcriber.park()
                 if available_ram_gb() >= 2.5:
-                    await tts.synthesize("Listo.")
+                    await tts.synthesize("Listo.", local_only=True)
             except Exception:
                 pass
 
@@ -187,6 +208,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await organizer.push.start()
         await preload_voice()
         resource_task = asyncio.create_task(resource_guard())
+        usage_task = asyncio.create_task(usage.persist_periodically())
         warmup_task = asyncio.create_task(
             warm_background_services(),
             name="jarvis-background-warmup",
@@ -197,9 +219,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await organizer.push.close()
             await organizer.close()
             await mail.close()
-            for background in (warmup_task, resource_task):
+            for background in (warmup_task, resource_task, usage_task):
                 background.cancel()
-            await asyncio.gather(warmup_task, resource_task, return_exceptions=True)
+            await asyncio.gather(warmup_task, resource_task, usage_task, return_exceptions=True)
             close_brain = getattr(brain, "close", None)
             if callable(close_brain):
                 await close_brain()
@@ -207,6 +229,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await brain.release()
             await action_engine.close()
             await state_hub.close()
+            await usage.snapshot()
 
     app = FastAPI(
         title="Jarvis Hybrid Core",
@@ -297,6 +320,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         device = remote_device(request)
         if device is None:
             return
+        usage.add("tailscale", commands=1)
         status = outcome.status.value if outcome is not None else "completed"
         summary = (
             outcome.name.value if outcome is not None and outcome.name is not None else provider
@@ -629,6 +653,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "available_ram_gb": round(available_ram_gb(), 2),
             "lightweight_wake": wake_detector.available,
         }
+
+    @app.get("/api/usage")
+    async def service_usage():
+        counters, codex, elevenlabs = await asyncio.gather(
+            usage.snapshot(), codex_quota.get(), elevenlabs_quota.get(),
+        )
+        return {**counters, "codex": codex, "elevenlabs": elevenlabs}
+
+    @app.get("/api/organizer/codex-usage")
+    async def organizer_codex_usage(request: Request):
+        require_local_console(request)
+        return await codex_quota.get()
 
     @app.post("/api/actions/decision", response_model=ChatResponse)
     async def decide_action(http_request: Request, request: ActionDecisionRequest) -> ChatResponse:

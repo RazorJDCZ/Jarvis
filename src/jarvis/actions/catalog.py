@@ -583,12 +583,15 @@ class ActionCatalog:
         elif plan.name is ActionName.SPOTIFY_PLAY:
             query = self._required_safe_string(args, "query", 150)
             kind = self._required_safe_string(args, "kind", 12)
-            if kind not in {"auto", "track", "playlist", "genre"}:
-                raise ActionSecurityError("Indica si buscas una canción, playlist o género.")
+            if kind not in {"auto", "track", "playlist", "genre", "artist"}:
+                raise ActionSecurityError("Indica una canción, artista, playlist o género.")
             artist = self._optional_string(args, "artist", 100) or ""
             device = self._optional_string(args, "device", 100) or ""
             args = {"query": query, "kind": kind, "artist": artist, "device": device}
-            description = f"Reproducir «{query}» en Spotify"
+            description = (
+                f"Reproducir una canción de «{query}» en Spotify"
+                if kind == "artist" else f"Reproducir «{query}» en Spotify"
+            )
             if artist:
                 description += f" de {artist}"
             if device:

@@ -56,7 +56,7 @@ Los paquetes de Windows se generan en `appa\src-tauri\target\release\bundle\`. S
 
 1. Abre Appa y Jarvis bajo el **mismo usuario de Windows**.
 2. Appa genera un puente autenticado en loopback. Jarvis lo detecta a través de `%LOCALAPPDATA%\Appa\jarvis-bridge.json`.
-3. Crea una tarea de prueba en Appa. Abre **Mi día → Tareas** en Jarvis y comprueba que aparezca. Puedes hacer la comprobación inversa creando una tarea inocua desde Jarvis y revisando Appa.
+3. Crea una tarea de prueba en Appa. En Jarvis, abre **Mi día → Resumen → Bandeja → Tareas** y comprueba que aparezca. Puedes hacer la comprobación inversa creando una tarea desde Jarvis y revisando Appa.
 4. Si instalaste Appa en otra ubicación y quieres que Jarvis pueda abrirla, apunta `JARVIS_APPA_EXECUTABLE` en `.env` a la ruta absoluta de tu ejecutable y reinicia Jarvis.
 
 Appa guarda sus tareas y proyectos en `%LOCALAPPDATA%\Appa\appa.db`. Jarvis consulta esos datos por el puente. Appa usa las vistas de Jarvis para correo y gastos. La base y el descriptor del puente se crean en cada PC. [Appa](../appa/README.md) · [Guía del puente](../appa/docs/arquitectura/INTEGRACION_JARVIS.md)
@@ -79,9 +79,17 @@ Los permisos de proyectos de prueba pueden vencer. Si ocurre, abre el panel y vu
 2. Registra `http://127.0.0.1:8765/api/spotify/callback` como **Redirect URI**. Usa el puerto de tu servicio si lo cambiaste.
 3. Copia el **Client ID** a tu `.env` como `JARVIS_SPOTIFY_CLIENT_ID=TU_CLIENT_ID` y reinicia Jarvis. La conexión usa PKCE.
 4. En la PC, abre **Mi día → Conexiones → Spotify**, pulsa **Conectar Spotify** y autoriza los permisos. Abre Spotify en el equipo donde quieres escuchar. Si el dispositivo no aparece, inicia una reproducción breve en él para que Spotify Connect lo detecte.
-5. Prueba «Reproduce salsa», «Reproduce Vivir mi vida de Marc Anthony» o «Pon mi playlist Para manejar en el Pixel 8». Desde el celular, confirma la acción cuando Jarvis te lo pida.
+5. Prueba «Reproduce salsa», «Ponga una canción de Juan Luis Guerra», «Reproduce Vivir mi vida de Marc Anthony» o «Pon mi playlist Para manejar en el Pixel 8». Desde el celular, confirma la acción cuando Jarvis te lo pida.
 
 [Registro de aplicaciones](https://developer.spotify.com/personal/documentation/web-api/concepts/apps) · [Control de reproducción](https://developer.spotify.com/personal/documentation/web-api/tutorials/control-playback)
+
+### ElevenLabs
+
+1. Crea una clave en **tu propia cuenta de ElevenLabs** con permiso para convertir texto a voz. Elige una voz a la que tu cuenta tenga acceso y copia su ID.
+2. Coloca ambos valores en el `.env` local de Jarvis mediante `JARVIS_ELEVENLABS_API_KEY` y `JARVIS_ELEVENLABS_VOICE_ID`. Reinicia Jarvis y prueba una respuesta corta con la voz activada.
+3. Para ver los créditos de la cuenta en **Mi día → Consumo**, la clave también debe poder leer la suscripción. Una clave de solo síntesis permite usar la voz y ver los caracteres enviados por Jarvis.
+
+La síntesis en línea puede gastar créditos. Jarvis reutiliza en memoria los audios recientes de frases idénticas y conserva Kokoro o Piper como respaldo. Deja las dos variables vacías para usar la voz local. [Documentación de ElevenLabs](https://elevenlabs.io/docs/api-reference/user/subscription/get)
 
 ## 5. Empareja el celular
 
@@ -101,6 +109,7 @@ El servicio de Windows y Tailscale deben estar activos. [Acceso móvil y soluci�
 | Appa | Una tarea creada en Appa aparece en Jarvis y una tarea nueva llega a Appa. |
 | Gmail y Calendar | La sincronización avanza y un evento de prueba aparece en la agenda. |
 | Spotify | Empieza la canción o playlist en el dispositivo seleccionado. |
+| Consumo | En la pantalla principal de Jarvis aparece el porcentaje usado de las cuotas disponibles. **Mi día → Consumo** muestra el desglose. Appa muestra la cuota restante de Codex cuando Jarvis está activo. |
 | Celular | La passkey desbloquea el acceso y una acción que cambia el estado pide confirmación. |
 
-Conserva tus datos locales y respaldos fuera de Git. Nunca publiques `.env`, `.data`, el JSON de OAuth de Google, claves de firma Android ni los archivos locales de Appa. Si actualizas una instalación previa, detén Jarvis, respalda los datos y actualiza el código. Vuelve a ejecutar `setup.cmd` si cambiaron las dependencias. Los respaldos de Jarvis y Appa se gestionan por separado. [Recuperación de Jarvis](personal-organizer.md#arranque-respaldo-y-restauración)
+Conserva tus datos locales y respaldos fuera de Git. Nunca publiques `.env`, `.data`, el JSON de OAuth de Google, claves de firma Android ni los archivos locales de Appa. Si actualizas una instalación previa, detén Jarvis, respalda los datos y actualiza el código. Vuelve a ejecutar `setup.cmd` si cambiaron las dependencias. Compila de nuevo Appa para incorporar cambios en su dashboard y reabre Jarvis en el celular para cargar cambios de la interfaz web. Los respaldos de Jarvis y Appa se gestionan por separado. [Recuperación de Jarvis](personal-organizer.md#arranque-respaldo-y-restauración)

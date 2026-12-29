@@ -13,6 +13,7 @@
     <link rel="icon" href="/static/icon.svg?v=agent-v9" type="image/svg+xml" />
     <link rel="prefetch" href="/organizer" as="document" />
     <link rel="stylesheet" href="/static/styles.css?v=agent-v21" />
+    <link rel="stylesheet" href="/static/usage.css?v=2" />
     <title>JARVIS // Neural Interface</title>
   </head>
   <body data-state="standby">
@@ -208,6 +209,11 @@
             <i></i>
           </button>
         </div>
+        <a class="usage-strip" id="serviceUsageStrip" href="/organizer#consumption" hidden>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 15V9m5 6V5m5 10V8m4 7V3"/></svg>
+          <span class="usage-strip-label" id="usageStripLabel">Cuota usada</span>
+          <span class="usage-strip-values" id="usageStripValues"></span>
+        </a>
       </section>
 
       <aside class="conversation-panel glass-panel" aria-label="Conversación">
@@ -666,7 +672,8 @@
       </form>
     </dialog>
     <div class="toast" id="toast" role="status"></div>
-    <script src="/static/app.js?v=agent-v28" defer></script>
+    <script src="/static/usage.js?v=2" defer></script>
+    <script src="/static/app.js?v=agent-v29" defer></script>
     <script src="/static/assistant.js?v=assistant-v11" defer></script>
   </body>
 </html>

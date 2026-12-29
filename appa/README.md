@@ -7,6 +7,7 @@ La aplicación funciona con datos locales primero: abre rápido, conserva inform
 ## Módulos
 
 - Dashboard premium con widgets compactos, modo Personalizar, reordenamiento, tamaños y layout persistente.
+- Cuota restante de Codex y fecha de renovación por ventana en el Dashboard, consultadas al servicio local de Jarvis. [Consumo de servicios](../docs/personal-organizer.md#consumo-de-servicios)
 - Tareas y recordatorios con CRUD real en SQLite.
 - Focus Mode integrado con sesiones, pausa, detener, completar e historial local.
 - Monitor del PC con CPU, RAM, disco, red, procesos y temperatura cuando el equipo la expone.

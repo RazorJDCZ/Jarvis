@@ -528,7 +528,7 @@ function proposalsEmpty() {
 }
 $("#dayDate").textContent = new Intl.DateTimeFormat("es-EC", { weekday: "long", day: "numeric", month: "long", timeZone: zone }).format(new Date());
 const mobileDayLayout = window.matchMedia("(max-width: 760px)");
-const mobileSections = new Set(["overview", "mailReview", "finances", "agenda", "ideas", "connections"]);
+const mobileSections = new Set(["overview", "mailReview", "finances", "agenda", "ideas", "consumption", "connections"]);
 function sectionFromHash(hash = location.hash) {
   const value = (hash || "#overview").slice(1);
   return mobileSections.has(value) ? value : null;
@@ -536,6 +536,7 @@ function sectionFromHash(hash = location.hash) {
 function selectSection() {
   const mobileSection = sectionFromHash() || "overview";
   $("#mailReview").hidden = mobileSection !== "mailReview";
+  $("#consumption").hidden = mobileSection !== "consumption";
   document.body.classList.toggle("mobile-day-tabs-ready", mobileDayLayout.matches);
   if (mobileDayLayout.matches) document.body.dataset.daySection = mobileSection;
   else delete document.body.dataset.daySection;

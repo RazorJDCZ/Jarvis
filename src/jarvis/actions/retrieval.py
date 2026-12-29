@@ -43,6 +43,7 @@ class CapabilityRetriever:
         "browser.": "navegador chrome edge brave web pagina sitio internet google buscar pestaña",
         "volume.": "volumen audio sonido silencio mute escuchar porcentaje",
         "media.": "musica video reproduccion cancion pista pausar continuar",
+        "spotify.": "spotify musica cancion artista banda playlist genero reproducir escuchar",
         "window.": "ventana programa abierto primer plano minimizar maximizar cerrar foco",
         "ui.": "interfaz boton campo control escribir presionar seleccionar accesibilidad",
         "pointer.": "cursor mouse desplazamiento scroll coordenada",

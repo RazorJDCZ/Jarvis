@@ -7,6 +7,7 @@ import secrets
 import time
 import unicodedata
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -43,6 +44,7 @@ class _Item:
 
 class Spotify:
     def __init__(self, client_id: str, port: int, data_dir: Path):
+        self.usage = None
         self.client_id = client_id if re.fullmatch(r"[a-fA-F0-9]{32}", client_id) else ""
         self.redirect = f"http://127.0.0.1:{port}/api/spotify/callback"
         self.token_path = data_dir / "spotify.dpapi"
@@ -50,7 +52,10 @@ class Spotify:
         self._lock = asyncio.Lock()
 
     def client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=6, trust_env=False, follow_redirects=False)
+        return httpx.AsyncClient(
+            timeout=6, trust_env=False, follow_redirects=False,
+            event_hooks=self.usage.http_hooks("spotify") if self.usage else None,
+        )
 
     def _tokens(self):
         if not self.token_path.exists():
@@ -214,6 +219,41 @@ class Spotify:
         })
         return self._items(data.get(kind + "s", {}).get("items", []), kind)
 
+    @staticmethod
+    def _artist_name(value):
+        # Spotify can list the same credit with and without a numeric band suffix.
+        return _name(re.sub(r"\s+\d+\.\d+$", "", value))
+
+    async def _resolve_artist(self, client, query):
+        artists = await self._search(client, query, "artist")
+        needle = _name(query)
+        ranked = {}
+        for artist in artists:
+            if _name(artist.title) == needle:
+                return artist.title
+            ranked.setdefault(self._artist_name(artist.title), artist.title)
+        scores = sorted(
+            ((SequenceMatcher(None, needle, name).ratio(), artist)
+             for name, artist in ranked.items()),
+            key=lambda item: item[0], reverse=True,
+        )
+        if scores and scores[0][0] >= 0.82:
+            if len(scores) == 1 or scores[0][0] - scores[1][0] >= 0.06:
+                return scores[0][1]
+            choices = " o ".join(f"«{artist}»" for _, artist in scores[:2])
+            raise SpotifyError(f"Encontré dos artistas parecidos: {choices}. ¿Cuál buscas?")
+        raise SpotifyError(f"No encontré al artista «{query}» en Spotify.")
+
+    async def _artist_track(self, client, query):
+        artist = await self._resolve_artist(client, query)
+        tracks = await self._search(client, f'artist:"{artist}"', "track")
+        for track in tracks:
+            if self._artist_name(artist) in {
+                self._artist_name(credit.strip()) for credit in track.credit.split(",")
+            }:
+                return track
+        raise SpotifyError(f"No encontré canciones disponibles de «{artist}» en Spotify.")
+
     async def _my_playlists(self, client):
         playlists = []
         for offset in range(0, 1000, 50):
@@ -238,6 +278,8 @@ class Spotify:
         return exact or [item for item in candidates if needle in _name(item.title)]
 
     async def _target(self, client, query, kind, artist):
+        if kind == "artist":
+            return await self._artist_track(client, query)
         if kind in {"playlist", "genre"}:
             matches = self._matches(await self._my_playlists(client), query, artist)
             if not matches:

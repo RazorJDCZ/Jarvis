@@ -396,6 +396,7 @@
   .organizer-view.mobile-day-tabs-ready[data-day-section="finances"] [data-mobile-view~="finances"],
   .organizer-view.mobile-day-tabs-ready[data-day-section="agenda"] [data-mobile-view~="agenda"],
   .organizer-view.mobile-day-tabs-ready[data-day-section="ideas"] [data-mobile-view~="ideas"],
+  .organizer-view.mobile-day-tabs-ready[data-day-section="consumption"] [data-mobile-view~="consumption"],
   .organizer-view.mobile-day-tabs-ready[data-day-section="connections"] [data-mobile-view~="connections"] { display: block !important; }
   .organizer-view.mobile-day-tabs-ready[data-day-section="overview"] .day-metrics { display: grid !important; }
   .organizer-view.mobile-day-tabs-ready[data-day-section="connections"] .day-settings { display: grid !important; }
@@ -509,7 +510,7 @@
   .day-date > span { grid-column: 1; display: block; overflow: hidden; font-size: 7px; line-height: 1.3; letter-spacing: .09em; text-overflow: ellipsis; white-space: nowrap; }
   .day-date small { grid-column: 1; display: block; margin: 2px 0 0; font-size: 8px; line-height: 1.3; }
   .day-date #refresh { grid-column: 2; grid-row: 1/3; min-height: 36px; margin: 0; padding: 5px 8px; border: 1px solid rgba(255,54,88,.18); border-radius: 10px; }
-  .day-navigation { position: fixed; inset: auto 10px max(8px,env(safe-area-inset-bottom)); z-index: 45; display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 2px; margin: 0; padding: 6px; overflow: visible; border: 1px solid rgba(255,54,88,.25); border-radius: 16px; background: rgba(3,7,14,.94); box-shadow: 0 14px 45px rgba(0,0,0,.58),0 0 22px rgba(255,54,88,.08); backdrop-filter: blur(18px); }
+  .day-navigation { position: fixed; inset: auto 10px max(8px,env(safe-area-inset-bottom)); z-index: 45; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 2px; margin: 0; padding: 6px; overflow: visible; border: 1px solid rgba(255,54,88,.25); border-radius: 16px; background: rgba(3,7,14,.94); box-shadow: 0 14px 45px rgba(0,0,0,.58),0 0 22px rgba(255,54,88,.08); backdrop-filter: blur(18px); }
   .day-navigation a { min-width: 0; min-height: 54px; display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 5px 2px; border: 0; border-radius: 11px; color: var(--day-muted); font-size: 0; }
   .day-navigation a svg { width: 19px; height: 19px; display: block; }
   .day-navigation a span { max-width: 100%; overflow: hidden; color: inherit; font-size: 7px; line-height: 1.1; text-overflow: ellipsis; white-space: nowrap; }

@@ -14,6 +14,7 @@ from jarvis.services.performance import gpu_free_mb
 
 class WhisperTranscriber:
     def __init__(self, settings: Settings) -> None:
+        self.usage = None
         self.settings = settings
         self._model: Any | None = None
         self._load_lock = asyncio.Lock()
@@ -142,7 +143,10 @@ class WhisperTranscriber:
         # A cancelled HTTP request cannot release the model lock while its native worker runs.
         task = asyncio.create_task(self._transcribe(audio_path))
         try:
-            return await asyncio.shield(task)
+            result = await asyncio.shield(task)
+            if self.usage is not None:
+                self.usage.add("whisper", transcriptions=1)
+            return result
         except asyncio.CancelledError:
             await task
             raise

@@ -17,6 +17,7 @@ class SemanticKnowledgeStore(KnowledgeStore):
     def __init__(self, path, settings):
         super().__init__(path)
         self.settings = settings
+        self.usage = None
         self.model = "embeddinggemma"
         self.last_error = ""
         with self._connect() as db:
@@ -28,6 +29,8 @@ class SemanticKnowledgeStore(KnowledgeStore):
         url = urlsplit(self.settings.ollama_url)
         if url.hostname not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("Los documentos sólo pueden procesarse en Ollama local")
+        if self.usage is not None:
+            self.usage.add("ollama", embeddings=1)
         with httpx.Client(timeout=45, trust_env=False) as client:
             response = client.post(
                 self.settings.ollama_url + "/api/embed",

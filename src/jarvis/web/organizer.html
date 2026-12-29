@@ -9,10 +9,12 @@
   <link rel="manifest" href="/manifest.webmanifest?v=agent-v9">
   <link rel="prefetch" href="/" as="document">
   <link rel="stylesheet" href="/static/styles.css?v=agent-v18">
-  <link rel="stylesheet" href="/static/organizer.css?v=16">
+  <link rel="stylesheet" href="/static/organizer.css?v=17">
+  <link rel="stylesheet" href="/static/usage.css?v=2">
   <script src="/static/organizer-web.js?v=2" defer></script>
-  <script src="/static/organizer.js?v=17" defer></script>
+  <script src="/static/organizer.js?v=18" defer></script>
   <script src="/static/day-assistant.js?v=1" defer></script>
+  <script src="/static/usage.js?v=2" defer></script>
 </head>
 <body class="organizer-view">
   <div class="ambient-grid" aria-hidden="true"></div><div class="atmosphere" aria-hidden="true"></div>
@@ -49,10 +51,26 @@
       <a href="#finances"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M15.5 8.8c-.7-.7-1.8-1.1-3.2-1.1-1.8 0-3 .8-3 2s1.1 1.7 3 2c1.9.3 3 .8 3 2s-1.2 2-3 2c-1.5 0-2.7-.5-3.5-1.3M12 5.5v13"/></svg><span>Finanzas</span></a>
       <a href="#agenda"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16M8 14h3M8 17h6"/></svg><span>Agenda</span></a>
       <a href="#ideas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M8.2 14.8A7 7 0 1 1 15.8 14.8C14.8 15.5 14.5 16 14.5 17h-5c0-1-.3-1.5-1.3-2.2Z"/></svg><span>Ideas</span></a>
+      <a href="#consumption"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18v-6m5 6V7m5 11v-8m5 8V4"/></svg><span>Consumo</span></a>
       <a href="#connections"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span>Conexiones</span></a>
     </nav>
     <p id="message" role="status" aria-live="polite"></p>
     <p id="sharedUnlock" class="day-help" hidden><a href="/?return_share=1">Desbloquear Jarvis para revisar la captura</a></p>
+    <section class="day-panel day-usage" id="consumption" data-mobile-view="consumption" aria-labelledby="dayUsageTitle" hidden>
+      <div class="day-panel-heading">
+        <div><span class="day-index" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M3 15V9m5 6V5m5 10V8m4 7V3"/></svg></span><h2 id="dayUsageTitle">Consumo de servicios</h2></div>
+        <span id="serviceUsageUpdated" class="service-usage-meta" role="status">Consultando consumo…</span>
+      </div>
+      <div class="day-panel-body">
+        <div class="service-usage-quotas" id="serviceUsageQuotas" aria-label="Cuotas de la cuenta"></div>
+        <a id="serviceUsageUnlock" class="service-usage-unlock" href="/" hidden>Desbloquear Jarvis</a>
+        <div id="serviceUsageActivity" class="service-usage-activity" hidden>
+          <h3>Actividad de Jarvis hoy</h3>
+          <div class="service-usage-grid" id="serviceUsageGrid"></div>
+          <p class="service-usage-note">El registro empieza con la activación del panel. Cuando un servicio no informa una cuota, aquí puedes ver su actividad en Jarvis.</p>
+        </div>
+      </div>
+    </section>
     <section class="day-panel day-tools" data-mobile-view="overview">
       <div class="day-panel-heading"><div><h2>Antes de salir</h2></div></div>
       <div class="day-panel-body day-tool-actions">

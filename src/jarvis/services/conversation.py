@@ -36,6 +36,7 @@ class ConversationReply:
 
 
 class ConversationService:
+    usage = None
     _TIMED_REMINDER = re.compile(
         r"\brecuerdame\b.*\b(?:en \d+ (?:minutos?|horas?|dias?)|"
         r"hoy|manana|a las? \d{1,2}|cada dia|cada semana|cada mes)\b"
@@ -343,6 +344,8 @@ class ConversationService:
                 traces.finish(trace_id, "failed")
             raise
         cleaned_text = strip_emojis(reply.text)
+        if self.usage is not None and reply.provider == "action-engine":
+            self.usage.add("engine", responses=1)
         if cleaned_text != reply.text:
             reply = replace(reply, text=cleaned_text)
         if traces is not None and trace_id is not None:

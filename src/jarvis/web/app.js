@@ -1747,6 +1747,7 @@ function showRemoteAuthentication() {
 
 function requireRemoteUnlock(message = "") {
   if (!appState.remote) return;
+  window.dispatchEvent(new Event("jarvis:usage-lock"));
   if (appState.handsFree) disableHandsFreeMode(false);
   cancelActiveClientWork();
   stopSpeaking();
@@ -3638,6 +3639,7 @@ if ("serviceWorker" in navigator) {
 }
 
 function startCore() {
+  window.dispatchEvent(new Event("jarvis:usage-ready"));
   void loadProContinuation();
   void refreshProStatus();
   if (appState.initialized) {

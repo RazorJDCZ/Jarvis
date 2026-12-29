@@ -59,7 +59,7 @@ def test_android_release_and_web_cache_versions_are_current() -> None:
     assert "styles.css?v=agent-v21" in index
     assert "html.native-android .notification-center-dialog" in styles
     assert "/static/styles.css?v=agent-v21" in worker
-    assert "jarvis-assistant-interface-v52" in worker
+    assert "jarvis-assistant-interface-v54" in worker
 
 
 def test_mobile_day_is_sectioned_and_voice_is_faster_without_an_apk() -> None:
@@ -69,7 +69,7 @@ def test_mobile_day_is_sectioned_and_voice_is_faster_without_an_apk() -> None:
     organizer = (root / "organizer.js").read_text(encoding="utf-8")
     app = (root / "app.js").read_text(encoding="utf-8")
 
-    for section in ("overview", "finances", "agenda", "ideas", "connections"):
+    for section in ("overview", "finances", "agenda", "ideas", "consumption", "connections"):
         assert f'data-mobile-view="{section}"' in html or section == "agenda"
     assert 'data-mobile-view="overview agenda"' in html
     assert 'id="events" role="region" aria-label="Próximos eventos" tabindex="0"' in html

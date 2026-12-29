@@ -34,6 +34,7 @@ class Summary(BaseModel):
 
 
 class MailService:
+    usage = None
     def __init__(
         self,
         config,
@@ -61,7 +62,10 @@ class MailService:
         self.gmail_batch_pause = 15
 
     async def start(self):
-        self.client = httpx.AsyncClient(timeout=30, trust_env=False, follow_redirects=False)
+        self.client = httpx.AsyncClient(
+            timeout=30, trust_env=False, follow_redirects=False,
+            event_hooks=self.usage.http_hooks() if self.usage else None,
+        )
         self.worker = asyncio.create_task(self._loop())
 
     async def close(self):

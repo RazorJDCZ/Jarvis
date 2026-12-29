@@ -145,6 +145,12 @@ class LocalActionPlanner:
             "volumen real actual."
         ),
         "media.play_pause": "sin argumentos. Reproduce o pausa multimedia.",
+        "spotify.play": (
+            "Reproduce música en Spotify. Requiere query:string y kind:auto|track|artist|playlist"
+            "|genre. «Una canción de X» usa kind=artist y query=X; «canción Y de X» usa kind=track,"
+            " query=Y y artist=X. device es opcional. No preguntes por la app solo porque omitió "
+            "Spotify. Si pidió otro servicio, respeta el destino explícito."
+        ),
         "media.next": "sin argumentos. Pasa a la pista siguiente.",
         "media.previous": "sin argumentos. Vuelve a la pista anterior.",
         "media.stop": "sin argumentos. Detiene multimedia.",
@@ -388,6 +394,11 @@ class LocalActionPlanner:
                 "query": ("search", "consulta", "text"),
                 "browser": ("navegador",),
             },
+            ActionName.SPOTIFY_PLAY: {
+                "query": ("title", "name", "consulta"),
+                "artist": ("artista",),
+                "device": ("dispositivo",),
+            },
             ActionName.BROWSER_NEW_TAB: {"browser": ("navegador",)},
             ActionName.BROWSER_CLICK: {"target": ("element", "control", "name")},
             ActionName.BROWSER_FILL: {
@@ -551,6 +562,14 @@ class LocalActionPlanner:
             "app.open": (("app", string, True),),
             "browser.open": (("url", string, True), ("browser", string, False)),
             "browser.search": (("query", string, True), ("browser", string, False)),
+            "spotify.play": (
+                ("query", {"type": "string", "minLength": 1, "maxLength": 150}, True),
+                ("kind", {
+                    "type": "string", "enum": ["auto", "track", "artist", "playlist", "genre"],
+                }, True),
+                ("artist", string, False),
+                ("device", string, False),
+            ),
             "browser.new_tab": (("browser", string, False),),
             "browser.switch_tab": (("target", string, True),),
             "browser.click": (("target", string, True),),
@@ -728,6 +747,13 @@ class LocalActionPlanner:
             expected = definition.get("type")
             if expected == "string" and not isinstance(value, str):
                 return False
+            if isinstance(value, str):
+                minimum_length = definition.get("minLength", int(key in required))
+                maximum_length = definition.get("maxLength")
+                if isinstance(minimum_length, int) and len(value.strip()) < minimum_length:
+                    return False
+                if isinstance(maximum_length, int) and len(value.strip()) > maximum_length:
+                    return False
             if expected == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
                 return False
             if expected == "boolean" and not isinstance(value, bool):
@@ -1095,9 +1121,9 @@ class LocalActionPlanner:
             "- browser.fill y ui.type sólo escriben; nunca asumas que también envían.\n"
             "- browser.search ya abre el navegador y la búsqueda: no antepongas app.open. Si el "
             "usuario también pide leer los resultados, añade browser.read después.\n"
-            "- media.play_pause sólo reanuda o pausa el contenido actual; no elige una canción. "
-            "Para escoger contenido dentro de una app puede hacer falta abrirla, inspeccionar sus "
-            "controles y continuar después de observarlos.\n"
+            "- media.play_pause reanuda o pausa el contenido actual. Usa spotify.play para "
+            "elegir música por canción, artista, playlist o género en Spotify. Respeta "
+            "cualquier servicio alternativo que el usuario indique explícitamente.\n"
             "- Usa browser=chrome, edge, brave o default sólo cuando se mencione o el historial lo "
             "establezca inequívocamente.\n"
             "- En app.open normaliza integradas a calculator, notepad, explorer, paint, settings, "
@@ -1207,8 +1233,10 @@ class LocalActionPlanner:
             "el siguiente paso dependa de su resultado."
             "\n\nCONTRATO DE SALIDA CODEX\n"
             "El esquema usa arguments_json en lugar de arguments. Escribe ahi un objeto JSON "
-            "serializado como texto, sin Markdown; usa {} cuando no haya argumentos. Cada paso "
-            "tambien usa arguments_json con la misma regla."
+            "serializado como texto, sin Markdown. Incluye los campos requeridos indicados "
+            "en la herramienta elegida. Usa {} solo para herramientas sin argumentos o "
+            "cuando action=none. Si falta un dato requerido pide una aclaración concreta. "
+            "Aplica la misma regla a cada paso."
         )
         user_input = (
             "<contexto_no_confiable>\n"

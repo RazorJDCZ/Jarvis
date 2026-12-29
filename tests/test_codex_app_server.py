@@ -6,6 +6,7 @@ import pytest
 
 from jarvis.config import Settings
 from jarvis.providers.codex_app_server import CodexAppServerClient, CodexAppServerError
+from jarvis.services.usage import ServiceUsage
 
 
 class RecordingCodexClient(CodexAppServerClient):
@@ -102,13 +103,14 @@ class RecordingCodexClient(CodexAppServerClient):
 
 
 @pytest.mark.asyncio
-async def test_codex_turn_is_ephemeral_read_only_and_tool_free() -> None:
+async def test_codex_turn_is_ephemeral_read_only_and_tool_free(tmp_path) -> None:
     chunks: list[str] = []
 
     async def callback(value: str) -> None:
         chunks.append(value)
 
     client = RecordingCodexClient(Settings(brain_mode="codex"))
+    client.usage = ServiceUsage(tmp_path / "usage.sqlite3")
     answer = await client.generate_text(
         developer_instructions="Decide con cuidado.",
         user_input="Hola",
@@ -141,6 +143,10 @@ async def test_codex_turn_is_ephemeral_read_only_and_tool_free() -> None:
         "model_context_window": 258_400,
         "uncached_input_tokens": 600,
     }
+    snapshot = await client.usage.snapshot()
+    metrics = {item["id"]: item["value"] for item in snapshot["services"][0]["metrics"]}
+    assert metrics["turns"] == 1
+    assert metrics["total_tokens"] == 2_130
 
 
 @pytest.mark.asyncio

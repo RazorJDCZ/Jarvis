@@ -36,7 +36,10 @@ class GoogleCalendar(MailService):
         self.write_lock = asyncio.Lock()
 
     async def start(self):
-        self.client = httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False)
+        self.client = httpx.AsyncClient(
+            timeout=20, trust_env=False, follow_redirects=False,
+            event_hooks=self.usage.http_hooks("calendar") if self.usage else None,
+        )
 
     async def begin_auth(self, provider="google"):
         config = self.mail.store.secret("client:google")

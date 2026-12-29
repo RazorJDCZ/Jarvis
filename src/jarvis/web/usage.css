@@ -1,0 +1,162 @@
+.usage-strip {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  min-height: 36px;
+  margin-top: 14px;
+  padding: 5px 10px;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px 10px 4px 10px;
+  color: var(--text);
+  background: linear-gradient(115deg, var(--panel-solid), #070e19);
+  text-decoration: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.usage-strip[hidden] { display: none; }
+.usage-strip:hover, .usage-strip:focus-visible {
+  border-color: var(--line-hot);
+  box-shadow: 0 0 16px var(--line);
+}
+.usage-strip:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+.usage-strip svg, .day-usage .day-index svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.usage-strip-label { color: #ceaebb; font-size: 10px; white-space: nowrap; }
+.usage-strip-values { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.usage-strip-reading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--line);
+  color: #d9bec9;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.usage-strip-reading strong { color: var(--cyan-bright); font-size: 12px; font-variant-numeric: tabular-nums; }
+.usage-strip-reading[data-stale] strong { color: var(--warning); }
+.usage-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.day-usage { margin-block: 18px 24px; content-visibility: visible; }
+.day-usage .day-panel-heading { flex-wrap: wrap; gap: 5px 12px; }
+.service-usage-activity { margin-top: 20px; }
+.service-usage-activity h3 { margin: 0 0 10px; font-size: 14px; }
+.service-usage-quotas, .service-usage-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.service-usage-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); }
+.service-usage-card {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: linear-gradient(145deg, rgba(32, 10, 28, .76), rgba(4, 10, 18, .75));
+  overflow-wrap: anywhere;
+}
+.service-usage-quotas .service-usage-card { box-shadow: inset 0 2px var(--line); }
+.service-usage-card h3, .service-usage-card h4 { margin: 0; font-size: 13px; }
+.service-usage-card-title { display: flex; align-items: baseline; justify-content: space-between; gap: 5px 8px; }
+.service-usage-card-title span { color: var(--day-muted); font-size: 10px; }
+.service-usage-meta, .service-usage-note { color: var(--day-muted); font-size: 11px; }
+.service-usage-meta { margin: 4px 0 0; }
+.service-usage-note { margin: 12px 0 0; }
+.service-usage-window { margin-top: 10px; }
+.service-usage-window strong { color: var(--cyan-bright); }
+.service-usage-window meter { width: 100%; height: 10px; display: block; margin: 4px 0; }
+.service-usage-window meter::-webkit-meter-bar { background: #211e2d; border: 0; }
+.service-usage-window meter::-webkit-meter-optimum-value { background: linear-gradient(90deg, var(--secondary), var(--primary)); }
+.service-usage-metrics { display: grid; gap: 5px; margin: 9px 0 0; font-size: 12px; }
+.service-usage-metrics div { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; }
+.service-usage-metrics dt { color: #d1b7c3; }
+.service-usage-metrics dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.service-usage-unlock { display: inline-flex; align-items: center; min-height: 42px; color: var(--primary); }
+
+@media (min-width: 761px) and (max-width: 1180px) {
+  body:not(.organizer-view):not(.compact-mode):not(.remote-client) .shell {
+    grid-template-columns: minmax(165px, 21%) minmax(0, 1fr) minmax(285px, 32%);
+    gap: 10px;
+  }
+  body:not(.organizer-view):not(.compact-mode) .conversation-panel { grid-column: auto; }
+  body:not(.organizer-view):not(.compact-mode) .status-panel .panel-heading { padding-inline: 12px; }
+  body:not(.organizer-view):not(.compact-mode) .core-stage { --orb-size: min(29vw, 310px); }
+}
+
+@media (min-width: 761px) and (max-height: 960px) {
+  body:not(.organizer-view):not(.compact-mode) .shell {
+    min-height: 0;
+    height: max(480px, calc(100dvh - 128px));
+    padding-block: 10px;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  body:not(.organizer-view):not(.compact-mode) .core-stage {
+    --orb-size: min(29vw, 37dvh, 384px);
+    height: 100%;
+    min-height: 0;
+    padding-block: 6px;
+  }
+  body:not(.organizer-view):not(.compact-mode) :is(.status-panel, .conversation-panel) {
+    height: 100%;
+    min-height: 0;
+  }
+  body:not(.organizer-view):not(.compact-mode) .status-panel { overflow-y: auto; scrollbar-width: thin; }
+  body:not(.organizer-view):not(.compact-mode) .state-copy { margin-top: clamp(8px, 2vh, 20px); }
+  body:not(.organizer-view):not(.compact-mode) .focus-strip { margin-top: 10px; }
+  body:not(.organizer-view):not(.compact-mode) #waveform { height: clamp(24px, 5dvh, 44px); }
+  .usage-strip { margin-top: 10px; }
+}
+
+@media (max-width: 760px) {
+  .usage-strip { min-height: 44px; margin-top: 10px; }
+  .day-usage { margin-top: 10px; }
+  .service-usage-quotas { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .service-usage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .service-usage-card { padding: 9px; }
+  .service-usage-card-title { flex-wrap: wrap; }
+  .service-usage-card-title span { font-size: 9px; }
+}
+
+/* The web viewport of the Android app excludes the native navigation bars. */
+@media (max-width: 760px) {
+  html.native-android:has(body.mobile-chat-hidden:not(.organizer-view)) {
+    overflow: hidden;
+  }
+  html.native-android body:not(.organizer-view) .core-stage {
+    --orb-size: min(66vw, 282px, 40dvh);
+    height: 100dvh;
+    min-height: 0;
+    padding: clamp(8px, 2.4dvh, 24px) 12px;
+  }
+  html.native-android .state-copy { margin-top: clamp(6px, 2dvh, 18px); }
+  html.native-android #waveform { height: clamp(24px, 5dvh, 42px); }
+  html:not(.native-android) body:not(.organizer-view):not(.compact-mode) .core-stage {
+    --orb-size: min(66vw, 37dvh, 282px);
+    height: max(430px, calc(100dvh - 126px));
+    min-height: 0;
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 370px) {
+  .usage-strip { gap: 5px; padding-inline: 8px; }
+  .usage-strip-values { gap: 4px; }
+  .usage-strip-reading { padding-inline-start: 5px; }
+}

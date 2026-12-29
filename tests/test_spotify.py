@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from jarvis.actions.models import ActionName, ActionStatus
+from jarvis.actions.parser import DeterministicActionParser
 from jarvis.config import Settings
 from jarvis.main import create_app
 from jarvis.services.mail_providers import challenge
@@ -264,3 +265,56 @@ async def test_spotify_verifies_playback_when_device_state_lags(app, monkeypatch
     mock_api(service, monkeypatch, handler)
     result = await service.play("vivir mi vida", "track")
     assert result.success and result.details["verified"] and states == 2
+
+
+@pytest.mark.asyncio
+async def test_artist_voice_request_uses_verified_spotify_credit_without_codex(app, monkeypatch):
+    engine = app.state.action_engine
+    service = engine.catalog.spotify
+    connect_fixture(service)
+    planner = AsyncMock()
+    monkeypatch.setattr(engine.planner, "plan", planner)
+    plays = []
+
+    def handler(request):
+        if request.url.path.endswith("/search"):
+            if request.url.params["type"] == "artist":
+                assert request.url.params["q"] == "juan liz guerra"
+                return httpx.Response(200, json={"artists": {"items": [
+                    {"name": "Juan Luis Guerra 4.40", "uri": "spotify:artist:" + "b" * 22},
+                    {"name": "Juan Luis Guerra", "uri": "spotify:artist:" + "c" * 22},
+                    {"name": "Juanes", "uri": "spotify:artist:" + "d" * 22},
+                ]}})
+            assert request.url.params["q"] == 'artist:"Juan Luis Guerra 4.40"'
+            return httpx.Response(200, json={"tracks": {"items": [
+                {"uri": TRACK, "name": "Otro tema", "artists": [{"name": "Otro artista"}]},
+                {"uri": TRACK, "name": "La Travesía", "artists": [{"name": "Juan Luis Guerra"}]},
+            ]}})
+        if request.url.path.endswith("/devices"):
+            return httpx.Response(200, json={"devices": [{"id": "pc", "name": "PC"}]})
+        if request.method == "PUT":
+            plays.append(json.loads(request.content))
+            return httpx.Response(204)
+        return httpx.Response(200, json={
+            "device": {"id": "pc"}, "item": {"uri": TRACK}, "is_playing": True,
+        })
+
+    mock_api(service, monkeypatch, handler)
+    for text in (
+        "Oye Jarvis, ponga una canción de Juan Liz Guerra",
+        "Pong una canción de Juan Liz Guerra en Spotify, por favor.",
+    ):
+        result = await engine.try_handle("voice", text)
+        assert result.status is ActionStatus.COMPLETED
+        assert "La Travesía" in result.message
+    assert plays == [{"uris": [TRACK]}] * 2
+    planner.assert_not_awaited()
+
+
+def test_music_command_preserves_workflow_and_respects_other_services():
+    parser = DeterministicActionParser()
+    plan = parser.parse("Reproduzca una canción de Juan Luis Guerra y baja el volumen")
+    assert [step.name for step in plan.steps] == [ActionName.SPOTIFY_PLAY, ActionName.VOLUME_CHANGE]
+    assert plan.steps[0].arguments["kind"] == "artist"
+    assert parser.parse("Pon una canción de Juan Luis Guerra en YouTube") is None
+    assert parser.parse("No pongas una canción de Juan Luis Guerra") is None

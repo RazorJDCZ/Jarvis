@@ -28,6 +28,7 @@ def test_health_and_ui_are_available() -> None:
     with TestClient(app) as client:
         health = client.get("/api/health")
         index = client.get("/")
+        organizer = client.get("/organizer")
         manifest = client.get("/manifest.webmanifest")
         service_worker = client.get("/service-worker.js")
         app_script = client.get("/static/app.js")
@@ -49,14 +50,21 @@ def test_health_and_ui_are_available() -> None:
     assert "HYBRID PRIVATE" in index.text
     assert "agent-v9" in index.text
     assert "styles.css?v=agent-v21" in index.text
-    assert "app.js?v=agent-v28" in index.text
+    assert "app.js?v=agent-v29" in index.text
+    assert 'id="serviceUsageStrip"' in index.text
+    assert 'href="/organizer#consumption"' in index.text
+    assert 'id="serviceUsageGrid"' not in index.text
+    assert organizer.status_code == 200
+    assert 'id="consumption" data-mobile-view="consumption"' in organizer.text
+    assert 'id="serviceUsageGrid"' in organizer.text
     assert 'id="notificationCenterDialog"' in index.text
     assert 'id="notificationCenterButton"' in index.text
     assert "assistant.js?v=assistant-v11" in index.text
     assert manifest.status_code == 200
     assert service_worker.status_code == 200
     assert "javascript" in service_worker.headers["content-type"]
-    assert "jarvis-assistant-interface-v52" in service_worker.text
+    assert "jarvis-assistant-interface-v54" in service_worker.text
+    assert "/static/usage.js?v=2" in service_worker.text
     assert "client.navigate(client.url)" in service_worker.text
     assert app_script.status_code == 200
     assert "unlockNeuralAudioPlayback" in app_script.text

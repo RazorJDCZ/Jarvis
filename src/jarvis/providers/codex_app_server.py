@@ -62,6 +62,7 @@ class CodexAppServerClient:
     )
 
     def __init__(self, settings: Settings, *, coding_server: bool = False) -> None:
+        self.usage = None
         self.settings = settings
         self._coding_server = coding_server
         self._process: asyncio.subprocess.Process | None = None
@@ -110,6 +111,12 @@ class CodexAppServerClient:
 
     def token_usage_history(self) -> tuple[dict[str, str | int], ...]:
         return tuple(dict(item) for item in self._usage_history)
+
+    async def rate_limits(self) -> dict[str, Any]:
+        # Reuse the signed-in app-server. Reading the account does not start a model turn.
+        if not self.ready:
+            return {}
+        return await self._rpc("account/rateLimits/read", {}, timeout=4)
 
     def _resolve_executable(self) -> str:
         configured = self.settings.codex_command.strip()
@@ -367,6 +374,7 @@ class CodexAppServerClient:
         if not self._coding_server:
             async with self._coding_lock:
                 coding_client = CodexAppServerClient(self.settings, coding_server=True)
+                coding_client.usage = self.usage
                 try:
                     return await coding_client.run_coding_task(project, instruction)
                 finally:
@@ -483,6 +491,8 @@ class CodexAppServerClient:
                 await self._interrupt_turn(thread_id, turn_id)
                 raise CodexAppServerError("Codex excedio el tiempo de respuesta") from exc
             finally:
+                if self.usage is not None:
+                    self.usage.add("codex", turns=1, **state.token_usage)
                 if state.token_usage:
                     self._usage_history.append(
                         {
@@ -651,7 +661,10 @@ class CodexAppServerClient:
             return
         if method == "thread/tokenUsage/updated":
             token_usage = params.get("tokenUsage")
-            last = token_usage.get("last") if isinstance(token_usage, dict) else None
+            # Each Jarvis turn has its own ephemeral thread. Its aggregate covers
+            # all model calls in the turn, including a multi-step Pro task.
+            last = (token_usage.get("total") or token_usage.get("last")
+                    if isinstance(token_usage, dict) else None)
             if not isinstance(last, dict):
                 return
             field_names = {

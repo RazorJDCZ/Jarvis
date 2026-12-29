@@ -17,6 +17,7 @@ fn route(operation: &str, id: Option<&str>) -> Result<(&'static str, String), St
     Ok(match operation {
         "today" => ("GET", "/today".into()),
         "overview" => ("GET", "/overview".into()),
+        "codex_usage" => ("GET", "/codex-usage".into()),
         "changes" => ("GET", "/changes".into()),
         "pro_jobs" => ("GET", "/pro-jobs".into()),
         "delivery_prepare" => ("POST", "/delivery".into()),
@@ -101,6 +102,10 @@ mod tests {
     fn only_fixed_operations_and_safe_identifiers() {
         assert!(route("today", None).is_ok());
         assert_eq!(route("overview", None).unwrap().1, "/overview");
+        assert_eq!(
+            route("codex_usage", None).unwrap(),
+            ("GET", "/codex-usage".into())
+        );
         assert_eq!(
             route("inbox_mail", Some("30")).unwrap().1,
             "/inbox?tab=mail&offset=30"

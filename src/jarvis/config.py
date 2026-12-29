@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -165,6 +165,10 @@ class Settings:
     epic_manifest_roots: str = os.getenv("JARVIS_EPIC_MANIFEST_ROOTS", "").strip()
     kokoro_voice: str = os.getenv("JARVIS_KOKORO_VOICE", "am_onyx")
     kokoro_speed: float = _env_float("JARVIS_KOKORO_SPEED", 1.28)
+    elevenlabs_api_key: str = field(
+        default=os.getenv("JARVIS_ELEVENLABS_API_KEY", "").strip(), repr=False
+    )
+    elevenlabs_voice_id: str = os.getenv("JARVIS_ELEVENLABS_VOICE_ID", "").strip()
     piper_speaker_id: int = _env_int("JARVIS_PIPER_SPEAKER_ID", 0)
     piper_length_scale: float = _env_float("JARVIS_PIPER_LENGTH_SCALE", 1.06)
     piper_noise_scale: float = _env_float("JARVIS_PIPER_NOISE_SCALE", 0.60)

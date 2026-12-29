@@ -107,6 +107,7 @@ class InformationVerifier:
         self.timeout = max(1.0, min(settings.information_timeout, 30.0))
         self.default_location = "Quito, Ecuador"
         self._transport = transport
+        self.usage = None
 
     async def _get_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
         headers = {
@@ -117,6 +118,7 @@ class InformationVerifier:
             transport=self._transport,
             headers=headers,
             follow_redirects=False,
+            event_hooks=self.usage.http_hooks() if self.usage else None,
         ) as client:
             response = await client.get(url, params=params)
             response.raise_for_status()

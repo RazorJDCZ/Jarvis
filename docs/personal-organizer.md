@@ -55,6 +55,21 @@ este mes?», «¿cuánto transferí?» o «¿cuánto gasté esta semana?». Es u
 correos disponibles: una operación sin notificación, un formato bancario nuevo o una reversión
 pueden requerir revisión. Los estados de cuenta siguen siendo la fuente oficial.
 
+## Consumo de servicios
+
+En la pantalla principal de Jarvis, la franja bajo los controles de voz indica el **porcentaje de cuota usada** cuando el proveedor lo informa. Abre **Mi día → Consumo** para ver el detalle. Esta sección funciona en la PC y en el celular con la sesión privada de Jarvis.
+
+| Dato | Qué representa |
+| --- | --- |
+| Cuota de Codex | Porcentajes y horas de renovación informados por la cuenta. Incluye el uso de la cuenta fuera de Jarvis. La tarjeta de Appa muestra el porcentaje restante. |
+| Actividad de Codex | Turnos y tokens de Jarvis, con entrada, entrada en caché y salida cuando Codex los informa. |
+| ElevenLabs | Solicitudes de síntesis, caracteres enviados y audios reutilizados. El saldo en créditos requiere permiso de lectura de la suscripción. |
+| Otras integraciones | Actividad de correo, Calendar, Spotify, clima, Wikipedia, notificaciones, Appa, Tailscale y componentes locales, con la unidad indicada en cada tarjeta. |
+
+La interfaz de Jarvis consulta los datos cada 15 segundos mientras está visible, y Appa consulta Codex cada 30 segundos en el dashboard visible. El servidor comparte la caché de cuota entre clientes, con 60 segundos para Codex y 120 segundos para ElevenLabs cuando la lectura funciona. La consulta de cuota es independiente de la generación de respuestas y audios.
+
+La actividad se acumula por día de Ecuador continental desde la activación de la función. Los contadores se guardan en `.data/service-usage.sqlite3` y contienen agregados numéricos, sin textos ni credenciales. Si el proveedor deja de responder, Jarvis identifica el último dato disponible o indica que la cuota no está disponible.
+
 ## Conectar Google Calendar
 
 1. En el proyecto de Google Cloud que usarás para Gmail, habilita **Google Calendar API**.

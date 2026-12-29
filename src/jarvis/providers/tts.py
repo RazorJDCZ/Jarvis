@@ -10,6 +10,7 @@ from array import array
 from typing import Any
 
 from jarvis.config import Settings
+from jarvis.providers.elevenlabs import ElevenLabsTTS
 from jarvis.schemas import ProviderStatus
 from jarvis.services.preferences import PreferenceStore
 from jarvis.text import strip_emojis
@@ -121,12 +122,18 @@ class PiperTTS:
     """
 
     def __init__(self, settings: Settings) -> None:
+        self.usage = None
         self.settings = settings
+        self._elevenlabs = ElevenLabsTTS(settings.elevenlabs_api_key, settings.elevenlabs_voice_id)
         self._kokoro: Any | None = None
         self._kokoro_failed = False
         self._voice: Any | None = None
         self._load_lock = asyncio.Lock()
         self._synthesis_lock = asyncio.Lock()
+
+    def track_usage(self, usage):
+        self.usage = self._elevenlabs.usage = usage
+        return self._elevenlabs.subscription_quota if self._elevenlabs.configured else None
 
     def _kokoro_ready(self) -> bool:
         return not self._kokoro_failed and (
@@ -145,6 +152,12 @@ class PiperTTS:
         )
 
     async def status(self) -> ProviderStatus:
+        if self._elevenlabs.available:
+            return ProviderStatus(
+                available=True,
+                name="ElevenLabs / v4 Turbo",
+                detail="Voz en línea configurada con respaldo local",
+            )
         if self._kokoro_ready():
             return ProviderStatus(
                 available=True,
@@ -277,13 +290,19 @@ class PiperTTS:
             status = await self.status()
             raise RuntimeError(status.detail)
 
-    async def synthesize(self, text: str) -> bytes:
+    async def synthesize(self, text: str, *, local_only: bool = False) -> bytes:
         clean_text = prepare_speech_text(text)
         if not clean_text:
             raise RuntimeError("No hay texto pronunciable")
+        if not local_only:
+            cloud_audio = await self._elevenlabs.synthesize(clean_text)
+            if cloud_audio is not None:
+                return cloud_audio
         task = asyncio.create_task(self._synthesize(clean_text))
         try:
             audio = await asyncio.shield(task)
+            if not local_only and self.usage is not None:
+                self.usage.add("voice_local", generations=1, characters=len(clean_text))
             return await asyncio.to_thread(compress_speech_pauses, audio, 0.5, low_energy=True)
         except asyncio.CancelledError:
             await task

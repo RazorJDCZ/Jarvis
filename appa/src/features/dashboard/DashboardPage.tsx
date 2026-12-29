@@ -23,6 +23,7 @@ import {
   Zap
 } from "lucide-react";
 import { Badge, Button, CommandButton, PageHeader, useToast } from "../../components/ui";
+import { CodexQuota } from "./CodexQuota";
 import { MiniChart } from "../../components/charts/MiniChart";
 import { dashboardApi, jobsApi, marketApi, newsApi, shellApi, taskApi } from "../../services/appa";
 import { formatFocusTime, useFocusSession } from "../../hooks/useFocusSession";
@@ -356,6 +357,8 @@ export function DashboardPage() {
       </div>
 
       {customizing ? <p className="mb-3 rounded-sm border border-appa-gold/15 bg-appa-gold/[0.04] px-3 py-2 text-sm leading-6 text-appa-muted">Modo personalizar activo: mueve widgets, cambia su tamaño u oculta secciones. Los tamaños ahora respetan una cuadrícula 8+4 sin huecos.</p> : null}
+
+      <CodexQuota />
 
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
         <SortableContext items={visible.map((item) => item.widgetId)} strategy={rectSortingStrategy}>

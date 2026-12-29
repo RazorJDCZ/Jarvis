@@ -1,17 +1,19 @@
-const CACHE_NAME = "jarvis-assistant-interface-v52";
+const CACHE_NAME = "jarvis-assistant-interface-v54";
 const CACHE_PREFIX = "jarvis-assistant-interface-";
 const STATIC_ASSETS = [
   "/",
   "/organizer",
-  "/static/organizer.js?v=17",
-  "/static/organizer.css?v=16",
+  "/static/organizer.js?v=18",
+  "/static/organizer.css?v=17",
   "/static/day-assistant.js?v=1",
   "/static/organizer-web.js?v=2",
   "/static/mail.css",
   "/static/mail.js?v=2",
   "/static/mobile-shell.js?v=1",
   "/static/styles.css?v=agent-v21",
-  "/static/app.js?v=agent-v28",
+  "/static/app.js?v=agent-v29",
+  "/static/usage.js?v=2",
+  "/static/usage.css?v=2",
   "/static/assistant.js?v=assistant-v11",
   "/static/icon.svg?v=agent-v9",
   "/manifest.webmanifest?v=agent-v9",

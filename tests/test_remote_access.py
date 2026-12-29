@@ -232,6 +232,7 @@ def test_remote_api_requires_tailscale_and_passkey_then_escalates_actions(
         )
         assert client.get(mail_detail, headers=remote_headers).status_code == 401
         assert client.get(f"{remote_base}/api/spotify/status", headers=remote_headers).status_code == 401
+        assert client.get(f"{remote_base}/api/usage", headers=remote_headers).status_code == 401
         assert client.get(f"{remote_base}/api/organizer/inbox", headers=remote_headers).status_code == 401
         assert client.get(f"{remote_base}/api/organizer/mail-review", headers=remote_headers).status_code == 401
         assert client.post(dismiss, headers=remote_headers, json={"action": "dismiss", "version": "v1"}).status_code == 401
@@ -279,6 +280,9 @@ def test_remote_api_requires_tailscale_and_passkey_then_escalates_actions(
         assert registration.status_code == 200
         assert verified.status_code == 200
         assert verified.json()["authenticated"] is True
+        assert client.get(f"{remote_base}/api/usage", headers=remote_headers).status_code == 200
+        appa_quota = client.get(f"{remote_base}/api/organizer/codex-usage", headers=remote_headers)
+        assert appa_quota.status_code == 403
         assert discoverable_authentication.status_code == 200
         assert len(discoverable_authentication.json()["options"]["allowCredentials"]) == 1
         detail = client.get(mail_detail, headers=remote_headers)

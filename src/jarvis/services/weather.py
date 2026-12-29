@@ -55,6 +55,7 @@ class WeatherService:
     ) -> None:
         self.profile_path = profile_path
         self.transport = transport
+        self.usage = None
         self.cache_seconds = max(60, min(cache_seconds, 3_600))
         self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
@@ -82,6 +83,7 @@ class WeatherService:
             trust_env=False,
             follow_redirects=False,
             transport=self.transport,
+            event_hooks=self.usage.http_hooks("weather") if self.usage else None,
         ) as client:
             geocoding = await client.get(
                 GEOCODING_URL,

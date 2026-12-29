@@ -512,6 +512,7 @@ class AppaConnector:
     _FOCUS_STATUSES = frozenset({"active", "paused", "stopped", "completed"})
 
     def __init__(self, base_url: str, token: str, timeout: float = 8.0) -> None:
+        self.usage = None
         self.base_url = base_url.rstrip("/")
         self.token = token.strip()
         self.timeout = max(2.0, min(timeout, 30.0))
@@ -553,6 +554,7 @@ class AppaConnector:
                 follow_redirects=False,
                 trust_env=False,
                 limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+                event_hooks=self.usage.http_hooks("appa") if self.usage else None,
             )
         return self._client
 
@@ -1333,6 +1335,7 @@ class ConnectorRegistry:
         self.bridge_database_marker = bridge_database_marker
         self.bridge_required = bridge_required
         self.appa_timeout = appa_timeout
+        self.usage = None
         self._explicit_appa = appa is not None
         self._bridge_fingerprint: object = self._UNSET
         self._bridge_connector: TaskConnector | None = None
@@ -1411,11 +1414,13 @@ class ConnectorRegistry:
                         "No cambiar\u00e9 a Appa autom\u00e1ticamente para evitar "
                         "dividir tus datos."
                     )
-                connector: TaskConnector = AppaConnector(
+                appa = AppaConnector(
                     descriptor.base_url,
                     descriptor.token,
                     self.appa_timeout,
                 )
+                appa.usage = self.usage
+                connector: TaskConnector = appa
             except ConnectorError as exc:
                 connector = UnavailableTaskConnector(str(exc))
             self._replace_bridge_connector(connector)

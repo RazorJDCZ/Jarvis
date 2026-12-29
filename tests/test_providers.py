@@ -397,6 +397,45 @@ async def test_voice_caps_long_low_energy_pause_and_keeps_short_pause(tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_elevenlabs_shares_repeated_audio_and_skips_local_warmup(tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    provider = PiperTTS(Settings(
+        project_root=tmp_path, elevenlabs_api_key="fixture", elevenlabs_voice_id="a" * 20,
+    ))
+    request = AsyncMock(return_value=b"cloud")
+    local = AsyncMock(return_value=b"local")
+    monkeypatch.setattr(provider._elevenlabs, "_request", request)
+    monkeypatch.setattr(provider, "_synthesize", local)
+
+    assert await provider.synthesize("Listo.", local_only=True) == b"local"
+    request.assert_not_awaited()
+    assert await asyncio.gather(
+        provider.synthesize("Listo. ✅"), provider.synthesize("Listo."),
+    ) == [b"cloud", b"cloud"]
+    request.assert_awaited_once_with("Listo.")
+
+
+@pytest.mark.asyncio
+async def test_elevenlabs_errors_cool_down_and_keep_local_voice(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    provider = PiperTTS(Settings(
+        project_root=tmp_path, elevenlabs_api_key="fixture", elevenlabs_voice_id="a" * 20,
+    ))
+    request = AsyncMock(side_effect=httpx.ReadTimeout("fixture"))
+    monkeypatch.setattr(provider._elevenlabs, "_request", request)
+    monkeypatch.setattr(provider, "_synthesize", AsyncMock(return_value=b"local"))
+
+    assert await provider.synthesize("Uno.") == b"local"
+    assert await provider.synthesize("Dos.") == b"local"
+    assert request.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_tts_removes_emojis_before_synthesis(tmp_path: Path) -> None:
     provider = PiperTTS(Settings(project_root=tmp_path))
 

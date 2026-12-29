@@ -982,6 +982,36 @@ async def test_codex_planner_returns_typed_plan_with_codex_provenance() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "valid"),
+    [
+        ({}, False),
+        ({"query": "   ", "kind": "artist"}, False),
+        ({"query": "Juan Luis Guerra", "kind": "unknown"}, False),
+        ({"query": "Juan Luis Guerra", "kind": "artist"}, True),
+    ],
+)
+async def test_codex_spotify_requires_a_complete_typed_plan(arguments, valid):
+    client = FakeCodexPlannerClient({
+        "direct_request": True, "needs_clarification": False, "goal_complete": False,
+        "action": "spotify.play", "arguments": arguments, "steps": [], "confidence": 0.98,
+    })
+    planner = LocalActionPlanner(
+        JarvisSettings(brain_mode="codex"), ("spotify.play", "media.play_pause"),
+        codex_client=client,
+    )
+
+    plan = await planner.plan("Quisiera escuchar algo de Juan Luis Guerra en Spotify")
+
+    if valid:
+        assert plan.name is ActionName.SPOTIFY_PLAY
+        assert plan.arguments == arguments
+    else:
+        assert plan is None
+    assert "kind=artist" in client.calls[0]["developer_instructions"]
+
+
+@pytest.mark.asyncio
 async def test_codex_planner_can_explicitly_keep_conversation_tool_free() -> None:
     client = FakeCodexPlannerClient(
         {

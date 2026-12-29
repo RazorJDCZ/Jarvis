@@ -89,6 +89,7 @@ class DeterministicActionParser:
         "navegar": "navega",
         "entrar": "entra",
         "poner": "pon",
+        "ponerme": "pon",
         "subir": "sube",
         "bajar": "baja",
         "silenciar": "silencia",
@@ -148,6 +149,12 @@ class DeterministicActionParser:
         "inicies": "inicia",
         "iniciaras": "inicia",
         "lanzaras": "lanza",
+        "ponga": "pon",
+        "pongas": "pon",
+        "pongan": "pon",
+        "pong": "pon",
+        "reproduzca": "reproduce",
+        "reproduzcas": "reproduce",
         "busques": "busca",
         "buscaras": "busca",
         "subas": "sube",
@@ -888,6 +895,10 @@ class DeterministicActionParser:
         if not match:
             return None
         verb, target = match.groups()
+        if re.search(
+            r"\ben (?:youtube(?: music)?|apple music|deezer|tidal|amazon music)\b", target,
+        ):
+            return None
         target = target.removesuffix(" en spotify").strip()
         device = ""
         named_device = re.search(
@@ -900,7 +911,14 @@ class DeterministicActionParser:
             device = named_device["label"] or named_device["common"]
             target = target[:named_device.start()].removesuffix(" en spotify")
         kind = "auto"
-        if playlist := re.fullmatch(r"(?:mi |la )?(?:playlist|lista de reproduccion) (.+)", target):
+        if artist_request := re.fullmatch(
+            r"(?:(?:alguna|una) (?:cancion|pista)|algo|musica|un tema) de (.+)", target
+        ):
+            target = artist_request[1]
+            kind = "artist"
+        elif playlist := re.fullmatch(
+            r"(?:mi |la )?(?:playlist|lista de reproduccion) (.+)", target
+        ):
             target = playlist[1]
             kind = "playlist"
         elif song := re.fullmatch(r"(?:la )?(?:cancion|tema) (.+)", target):
@@ -1454,9 +1472,10 @@ class DeterministicActionParser:
                 arguments["browser"] = browser
             return self._plan(ActionName.BROWSER_SEARCH, **arguments)
 
-        embedded_command = self._embedded_direct_command(text)
-        if embedded_command and embedded_command != command:
-            return self.parse(embedded_command)
+        if not self._spotify_request(command):
+            embedded_command = self._embedded_direct_command(text)
+            if embedded_command and embedded_command != command:
+                return self.parse(embedded_command)
 
         original = re.sub(
             r"^(?:(?:oye|hey)\s+)?jarvis[,:;.!?\s]+",

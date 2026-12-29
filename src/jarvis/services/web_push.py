@@ -19,6 +19,7 @@ from jarvis.services.organizer import TZ
 
 class WebPush:
     def __init__(self, organizer, remote_access):
+        self.usage = None
         self.organizer, self.remote = organizer, remote_access
         self.store = organizer.store
         self.worker = None
@@ -117,10 +118,17 @@ class WebPush:
         import requests
         from pywebpush import webpush
 
+        usage = self.usage
+
         class FixedSession(requests.Session):
             def request(self, method, url, **kwargs):
                 kwargs["allow_redirects"] = False
-                return super().request(method, url, **kwargs)
+                if usage is not None:
+                    usage.add("push", requests=1)
+                response = super().request(method, url, **kwargs)
+                if usage is not None and response.status_code == 429:
+                    usage.add("push", limited=1)
+                return response
 
         with FixedSession() as client:
             client.trust_env = False
